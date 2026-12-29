@@ -11,11 +11,11 @@ class TaskDescriptionTest {
 
     @Test fun lenientJsonWithUnescapedLatexAndStringLists() {
         val raw = "```json\n" + """{"condition": "Найти ${'$'}\frac{1}{s+2}${'$'}", "topic": "обратное преобразование Лапласа",
-            "keywords": "оригинал, вычеты; таблица", "sections": ["Практика. Обратное преобразование Лапласа", "", 7]}""" + "\n```"
+            "keywords": "оригинал, вычеты; таблица", "sections": ["Анализ. Интегральные преобразования", "", 7]}""" + "\n```"
         val found = client.parseTaskDescription(raw)
         assertEquals("Найти ${'$'}\\frac{1}{s+2}${'$'}", found.condition)
         assertEquals(listOf("оригинал", "вычеты", "таблица"), found.keywords)
-        assertEquals(listOf("Практика. Обратное преобразование Лапласа", "7"), found.sections)
+        assertEquals(listOf("Анализ. Интегральные преобразования", "7"), found.sections)
     }
 
     @Test fun missingFieldsAreEmptyAndListsAreBounded() {

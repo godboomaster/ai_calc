@@ -49,7 +49,7 @@ internal val ImportJob.busy: Boolean get() = waitingForSolution || status in set
 }
 @Composable fun LibraryFilesScreen(vm: LibraryImportViewModel, onBack: () -> Unit,
     onSelection: () -> Unit, onReview: (String) -> Unit, onSource: (String, Int) -> Unit,
-    onSearch: () -> Unit, onTasks: () -> Unit, onAddMaterial: () -> Unit) {
+    onSearch: () -> Unit, onTasks: () -> Unit, onSaved: () -> Unit, onAddMaterial: () -> Unit) {
     val catalog by vm.sources.collectAsState(); val jobs by vm.jobs.collectAsState()
     val error by vm.error.collectAsState(); val copying by vm.copying.collectAsState()
     val selected by vm.pendingSourceIds.collectAsState()
@@ -59,7 +59,7 @@ internal val ImportJob.busy: Boolean get() = waitingForSolution || status in set
     val completedJobs = jobs.jobs.filter { it.status in setOf(ImportStatus.READY, ImportStatus.CANCELLED) }.reversed()
     Column(Modifier.fillMaxSize()) {
         LibraryHeader("Библиотека", onBack)
-        LibraryTabs(2, onSearch = onSearch, onTasks = onTasks, onFiles = {})
+        LibraryTabs(2, onSearch = onSearch, onTasks = onTasks, onFiles = {}, onSaved = onSaved)
         Button(onClick = onAddMaterial, enabled = !copying,
             modifier = Modifier.fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp)

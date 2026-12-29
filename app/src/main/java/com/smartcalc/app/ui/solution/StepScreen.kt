@@ -43,7 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.history.SolutionVersion
 import com.smartcalc.app.ui.calculator.CalcKey
 import com.smartcalc.app.ui.components.QuickHideButton
 import com.smartcalc.app.ui.math.MathText
@@ -52,8 +52,9 @@ import com.smartcalc.app.ui.scheme.SchemeView
 
 /** Шаги текущего ответа и завершающая страница итога; вход — удержанием цифры. */
 @Composable
-fun StepScreen(
-    solution: Solution,
+internal fun StepScreen(
+    version: SolutionVersion,
+    onSelectVersion: (Boolean) -> Unit,
     index: Int,
     onIndexChange: (Int) -> Unit,
     onBack: () -> Unit,
@@ -62,6 +63,7 @@ fun StepScreen(
     onScrollChange: (Int, Int) -> Unit,
 ) {
     BackHandler(onBack = onBack)
+    val solution = version.solution
     val steps = solution.latestSteps
     val step = steps.getOrNull(index)
     val prefix = if (solution.followUps.isEmpty()) "" else "Дополнение · "
@@ -108,6 +110,7 @@ fun StepScreen(
             }
             QuickHideButton()
         }
+        if (solution.followUps.isEmpty()) VersionPicker(version, onSelectVersion)
         if (step != null) MathText(
             step.title,
             fontSize = 20.sp,
@@ -175,7 +178,7 @@ fun StepScreen(
                     if (step.content.isNotBlank()) MathText(step.content, fontSize = 17.sp)
                     StepImages(step.images)
                     step.plot?.let {
-                        PlotView(it, container = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.padding(top = 12.dp))
+                        PlotView(it, owner = solution.id, group = solution.followUps.size, step = index + (if (solution.followUps.isEmpty()) version.stepOffset else 0), container = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.padding(top = 12.dp))
                     }
                     step.svg?.let { SchemeView(it, modifier = Modifier.padding(top = 12.dp)) }
                 }

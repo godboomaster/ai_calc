@@ -39,6 +39,7 @@ class AppDependencies(private val app: Application) {
     val libraryStore by lazy {
         TemplateStore(File(app.filesDir, "library").apply { mkdirs() }, TemplateKind.LIBRARY)
     }
+    val savedTasks by lazy { com.smartcalc.app.data.library.SavedTasks(app) }
     val librarySources by lazy { LibrarySourceStore(File(app.filesDir, "library/sources")) }
     val libraryImports by lazy { LibraryImportJournal(File(app.filesDir, "library/imports")) }
     val libraryExtractor by lazy { DocumentExtractor(librarySources) }

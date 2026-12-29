@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.smartcalc.app.data.api.isMimoConnection
 import com.smartcalc.app.data.settings.ApiConnection
 import com.smartcalc.app.data.settings.ApiFormat
 import com.smartcalc.app.data.settings.ApiSettings
@@ -22,7 +23,10 @@ class ConnectionEditorViewModel(connectionId: String?) : ViewModel() {
     var model by mutableStateOf("")
     var apiFormat by mutableStateOf(ApiFormat.AUTO)
     var supportsImages by mutableStateOf(false)
-    var thinkingEnabled by mutableStateOf(true)
+    private var thinkingChoice by mutableStateOf<Boolean?>(null)
+    var thinkingEnabled: Boolean
+        get() = thinkingChoice ?: !isMimoConnection(baseUrl, model)
+        set(value) { thinkingChoice = value }
 
     fun loadOnce(list: ConnectionList) {
         if (loaded) return

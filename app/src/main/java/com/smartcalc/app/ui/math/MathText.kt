@@ -50,7 +50,7 @@ import kotlin.math.roundToInt
 /** Формулы TeX визуально мельче Roboto того же кегля. */
 private const val FORMULA_SCALE = 1.1f
 
-private val DECIMAL_POINT = Regex("""(\d)\.(\d)""")
+private val DECIMAL_SEPARATOR = Regex("""(\d)([.,])(?=\d)""")
 
 /** Самая мелкая формула отдельной строкой; шире неё — прокрутка вбок. */
 private const val MIN_BLOCK_SCALE = 0.7f
@@ -75,14 +75,20 @@ private class Formula(
             minScale: Float = 0f,
             inline: Boolean = true,
         ): Formula? = try {
-            // JLaTeXMath ставит после точки пробел, как после знака препинания: «0. 1». В фигурных
-            // скобках точка — обычный символ, и десятичная дробь пишется слитно.
-            val source = DECIMAL_POINT.replace(latex, "$1{.}$2")
+            // JLaTeXMath ставит после точки или запятой пробел, как после знака препинания: «0. 1». В фигурных
+            // скобках разделитель — обычный символ, и десятичная дробь пишется слитно.
+            val source = DECIMAL_SEPARATOR.replace(normalizeRowGaps(normalizeMatrixRows(latex)), "$1{$2}")
             fun draw(size: Float) = JLatexMathDrawable.builder(source).textSize(size).color(color).build()
             fun tightWidth(d: JLatexMathDrawable) = d.intrinsicWidth - d.icon().insets.left - d.icon().insets.right
             var d = draw(sizePx)
             if (tightWidth(d) > maxWidthPx) {
-                d = draw(sizePx * max(minScale, maxWidthPx.toFloat() / tightWidth(d)))
+                val scaled = sizePx * max(minScale, maxWidthPx.toFloat() / tightWidth(d))
+                d = draw(scaled)
+                // Округление ширин отдельных символов иногда добавляет несколько пикселей.
+                val width = tightWidth(d)
+                if (!inline && width > maxWidthPx && width <= maxWidthPx * 1.02f) {
+                    d = draw(scaled * (maxWidthPx - 2).coerceAtLeast(1) / width)
+                }
             }
             // JLaTeXMath обводит формулу полями в 0.18 em: по бокам они дают лишние пробелы в тексте,
             // сверху и снизу оставляем половину, чтобы строки с формулами не слипались.
@@ -143,6 +149,11 @@ private fun paragraphs(parts: List<MathPart>, flatten: Boolean): List<Paragraph>
     }
     for (p in parts) {
         when {
+            p is MathPart.Inline && !flatten && p.latex.length > 100 &&
+                ("\\begin{pmatrix}" in p.latex || "\\int" in p.latex || "\\partial" in p.latex) -> {
+                flush()
+                result += Paragraph.Block(p.latex)
+            }
             p is MathPart.Block && flatten -> line += MathPart.Inline(p.latex)
             p is MathPart.Block -> {
                 flush()
@@ -177,7 +188,13 @@ fun MathText(
     val textColor = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } }
     val flatten = maxLines != Int.MAX_VALUE
     val paragraphs = remember(text, flatten) {
-        if (flatten) {
+        val system = SystemNotation.find(text)
+        if (system != null) {
+            val before = text.substring(0, system.range.first)
+            val after = text.substring(system.range.last + 1).removePrefix(".")
+            paragraphs(MathMarkup.parse(before), flatten) + Paragraph.Block(system.latex) +
+                paragraphs(MathMarkup.parse(after), flatten)
+        } else if (flatten) {
             paragraphs(MathMarkup.parse(text), flatten = true)
         } else {
             MathMarkup.blocks(text).flatMap { block ->
@@ -273,15 +290,31 @@ internal fun MathLine(
 @Composable
 private fun MathBlock(latex: String, fontSize: TextUnit, color: Color, alignment: Alignment.Horizontal, maxWidthPx: Int) {
     val density = LocalDensity.current
-    val sizePx = with(density) { fontSize.toPx() } * FORMULA_SCALE * 1.1f
+    // Длинные матричные произведения в крупном блоке ответа набираем кеглем решения.
+    val sizePx = with(density) {
+        if (latex.length > 160 && "\\begin{pmatrix}" in latex) minOf(fontSize.toPx(), 16.sp.toPx())
+        else fontSize.toPx()
+    } * FORMULA_SCALE * 1.1f
     val argb = color.toArgb()
-    val formula = remember(latex, sizePx, argb, maxWidthPx) {
-        Formula.build(latex, sizePx, argb, maxWidthPx, MIN_BLOCK_SCALE, inline = false)
+    val formulas = remember(latex, sizePx, argb, maxWidthPx) {
+        val cache = mutableMapOf<String, Formula?>()
+        fun render(line: String) = cache.getOrPut(line) {
+            Formula.build(line, sizePx, argb, maxWidthPx, MIN_BLOCK_SCALE, inline = false)
+        }
+        val lines = calculusLines(latex) { (render(it)?.width ?: Int.MAX_VALUE) <= maxWidthPx }
+        val rows = lines.mapNotNull(::render)
+        if (rows.size == lines.size) rows else listOfNotNull(render(latex))
     }
-    if (formula == null) {
+    if (formulas.isEmpty()) {
         Text(MathMarkup.toPlain(latex), fontSize = fontSize, color = color, modifier = Modifier.fillMaxWidth())
         return
     }
+    formulas.forEach { MathBlockLine(it, color, alignment) }
+}
+
+@Composable
+private fun MathBlockLine(formula: Formula, color: Color, alignment: Alignment.Horizontal) {
+    val density = LocalDensity.current
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Box(

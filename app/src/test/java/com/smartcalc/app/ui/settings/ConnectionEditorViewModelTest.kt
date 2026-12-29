@@ -12,6 +12,17 @@ import org.junit.Test
 class ConnectionEditorViewModelTest {
     private val original = ApiConnection(id = "A", name = "Original", model = "model-A", apiKey = "synthetic-original")
 
+    @Test fun newMimoConnectionDefaultsOffAndKeepsExplicitChoice() {
+        val editor = ConnectionEditorViewModel(null)
+        editor.loadOnce(ConnectionList(listOf(original), "A"))
+        assertTrue(editor.thinkingEnabled)
+        editor.model = "mimo-v2.6-flash"
+        assertFalse(editor.toConnection().thinkingEnabled)
+        editor.thinkingEnabled = true
+        editor.baseUrl = "https://api.xiaomimimo.com/v1"
+        assertTrue(editor.toConnection().thinkingEnabled)
+    }
+
     @Test fun originalLoadsOnceAndListRefreshNeverOverwritesDraft() {
         val editor = ConnectionEditorViewModel("A")
         assertFalse(editor.loaded)

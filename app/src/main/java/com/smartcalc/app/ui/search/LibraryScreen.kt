@@ -75,6 +75,7 @@ fun LibraryScreen(
     onEdit: (id: String?, exampleIndex: Int?) -> Unit,
     onFiles: () -> Unit = {},
     onSearch: () -> Unit,
+    onSaved: () -> Unit,
     onAddMaterial: () -> Unit,
     onUse: () -> Unit,
     onSource: (com.smartcalc.app.data.library.source.SourceSegmentRef) -> Unit,
@@ -151,7 +152,7 @@ fun LibraryScreen(
                 QuickHideButton()
             },
         )
-        LibraryTabs(1, onSearch = onSearch, onTasks = {}, onFiles = onFiles)
+        LibraryTabs(1, onSearch = onSearch, onTasks = {}, onFiles = onFiles, onSaved = onSaved)
         if (storageError != null) {
             Text(storageError.orEmpty(), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp))
             return@Column

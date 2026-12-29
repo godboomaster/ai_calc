@@ -17,17 +17,17 @@ class SimilarTasksTest {
         TemplateExample(condition = condition, solution = solution,
             library = LibraryMetadata(id = id, enabled = enabled, verification = verification))
 
-    private val laplace = TaskTemplate(id = "laplace", name = "Практика. Преобразование Лапласа", updated = 0, examples = listOf(
+    private val laplace = TaskTemplate(id = "laplace", name = "Анализ. Преобразование Лапласа", updated = 0, examples = listOf(
         task("l1", "Найти изображение по Лапласу функции $ f(t) = e^{-2t} $", "Табличное изображение $\\frac{1}{s+2}$"),
         task("l2", "Найти изображение по Лапласу функции $ f(t) = \\sin 3t $", "По таблице: $\\frac{3}{s^2+9}$"),
     ))
-    private val mikhailov = TaskTemplate(id = "mikhailov", name = "Лекции. Критерий Михайлова", updated = 0, examples = listOf(
+    private val mikhailov = TaskTemplate(id = "mikhailov", name = "САУ. Критерий Михайлова", updated = 0, examples = listOf(
         task("m1", "Исследовать устойчивость системы с характеристическим уравнением $ D(s) = s^3 + 2s^2 + 3s + 1 $ по годографу",
             "Строим годограф \$D(j\\omega)\$ и считаем квадранты"),
         task("m2", "Построить кривую и определить, устойчива ли САУ: $ D(s) = 2s^3 + s^2 + 4s + 5 $",
             "Кривая проходит три квадранта"),
     ))
-    private val circuit = TaskTemplate(id = "circuit", name = "ДЗ 3. Математическая модель электрической цепи", updated = 0,
+    private val circuit = TaskTemplate(id = "circuit", name = "Физика. Электрические цепи", updated = 0,
         examples = listOf(task("c1", "Составить уравнения RLC-цепи и найти передаточную функцию по напряжению")))
 
     private val library = SimilarTasks.candidates(listOf(laplace, mikhailov, circuit))
@@ -35,7 +35,7 @@ class SimilarTasksTest {
     @Test fun sameTaskComesFirstEvenWhenModelNamesAnotherSection() {
         val found = SimilarTasks.rank(library, TaskDescription(
             condition = "Найти изображение по Лапласу функции $ f(t) = \\sin 3t $",
-            sections = listOf("Лекции. Критерий Михайлова"),
+            sections = listOf("САУ. Критерий Михайлова"),
         ))
         assertEquals("l2", found.first().example.library?.id)
     }
@@ -58,9 +58,9 @@ class SimilarTasksTest {
     }
 
     @Test fun shortOrForeignSectionNamesDoNotMatchBySubstring() {
-        val found = SimilarTasks.rank(library, TaskDescription(sections = listOf("ДЗ", "Лекции")))
+        val found = SimilarTasks.rank(library, TaskDescription(sections = listOf("САУ", "Физика")))
         assertTrue(found.isEmpty())
-        val quoted = SimilarTasks.rank(library, TaskDescription(sections = listOf("«Практика. Преобразование Лапласа.»")))
+        val quoted = SimilarTasks.rank(library, TaskDescription(sections = listOf("«Анализ. Преобразование Лапласа.»")))
         assertEquals(listOf("l1", "l2"), quoted.map { it.example.library?.id })
     }
 
@@ -69,7 +69,7 @@ class SimilarTasksTest {
             task("d1", "Найти изображение по Лапласу", enabled = false),
             task("r1", "Найти изображение по Лапласу", verification = LibraryVerification.REJECTED),
         ))
-        val copy = laplace.copy(id = "copy", name = "Лекции. Преобразование Лапласа")
+        val copy = laplace.copy(id = "copy", name = "Математика. Преобразование Лапласа")
         val candidates = SimilarTasks.candidates(listOf(laplace, hidden, copy))
         assertEquals(listOf("l1", "l2"), candidates.map { it.example.library?.id })
         assertEquals(listOf("laplace#0", "laplace#1"), candidates.map { it.id })
@@ -126,5 +126,13 @@ class SimilarTasksTest {
         val section = TaskTemplate(id = "photos", name = "Фотографии", updated = 0, examples = listOf(first, copy))
 
         assertEquals(listOf("first"), SimilarTasks.candidates(listOf(section)).map { it.example.library?.id })
+    }
+
+    @Test fun textVariantKeepsReferenceTextAndLeavesLibraryImagesInPlace() {
+        val original = laplace.examples.first().copy(conditionImages = listOf("graph"), solutionImages = listOf("plot"))
+        val example = SimilarTasks.variantTemplate(original, includeImages = false).examples.single()
+        assertEquals(original.copy(conditionImages = emptyList(), solutionImages = emptyList()), example)
+        assertEquals(listOf("graph"), original.conditionImages)
+        assertEquals(listOf("plot"), original.solutionImages)
     }
 }

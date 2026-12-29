@@ -29,6 +29,7 @@ data class PreparedRequest(
     val formatText: String? = null,
     val formatSample: String? = null,
     val formatSummary: String? = null,
+    val useModelSteps: Boolean = false,
 )
 
 class RequestFiles(

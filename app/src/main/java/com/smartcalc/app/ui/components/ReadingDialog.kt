@@ -19,7 +19,8 @@ internal val LocalReadingHeight = compositionLocalOf { Dp.Unspecified }
 /** A full-screen reader over the current page, preserving its scroll and without transitions. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ReadingDialog(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+internal fun ReadingDialog(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit) {
     // Older Compose Dialog measures against the display rather than the usable window.
     // Use the host's already-inset content height, also correct in split-screen mode.
     val height = LocalReadingHeight.current.takeIf { it != Dp.Unspecified }
@@ -35,7 +36,7 @@ internal fun ReadingDialog(title: String, onBack: () -> Unit, content: @Composab
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(windowInsets = WindowInsets(0, 0, 0, 0), title = { Text(title, maxLines = 2) }, navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад") }
-                }, actions = { QuickHideButton() })
+                }, actions = { actions(); QuickHideButton() })
                 content()
             }
         }

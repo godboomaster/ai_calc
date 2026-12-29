@@ -1,9 +1,17 @@
 package com.smartcalc.app.data.api
 
 import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.history.ParallelAnswers
 import com.smartcalc.app.data.DocumentException
 import com.smartcalc.app.data.history.SolutionStep
 import com.smartcalc.app.data.plot.Plot
+import com.smartcalc.app.data.plot.separateCharacteristics
+import com.smartcalc.app.data.plot.ControlSystem
+import com.smartcalc.app.data.plot.SignalDiagram
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.supervisorScope
+import kotlinx.serialization.json.JsonNull
 import com.smartcalc.app.data.settings.ApiSettings
 import com.smartcalc.app.data.library.agent.LibraryTools
 import com.smartcalc.app.data.library.agent.LibraryAgentReport
@@ -52,20 +60,31 @@ private const val FORMULA_RULE =
         "крупную формулу отдельной строкой — между $$ и $$. Русские слова внутри формулы — в \\text{}. " +
         "Обычный текст пиши без LaTeX. Из markdown можно только **жирный** и таблицы: строки вида | a | b |, " +
         "вторая строка | --- | --- |, у всех строк одинаковое число ячеек, в ячейках можно \$формулы\$. " +
-        "В JSON обратный слэш экранируй: \\\\frac{a}{b}. " +
-        "В answer — только итоговый ответ, коротко: число, выражение или короткая фраза, формулы тоже в $…$."
+        "В JSON обратный слэш экранируй: \\\\frac{a}{b}, между строками матрицы в JSON пиши \\\\\\\\. " +
+        "В answer — только итоговый ответ, коротко: число, выражение или короткая фраза, формулы тоже в $…$. Копируй итоговые формулы из проверенных шагов без упрощений."
 
 /** Графики рисует приложение — модель присылает только формулы и диапазоны. */
 private val PLOT_RULE = """
-    Если в задаче нужно построить график (или он заметно помогает понять решение), добавь в соответствующий шаг поле plot — приложение нарисует его само. Пример:
-    "plot": {"title": "АЧХ", "x": {"label": "ω, рад/с", "var": "w", "from": 0.01, "to": 100, "log": true}, "y": {"label": "A(ω)"}, "params": {"k": 2, "T": 0.5}, "series": [{"label": "A(ω)", "y": "k/sqrt(1+(w*T)^2)"}]}
+    Если в условии несколько нумерованных задач, обязательно реши каждую по порядку. Начинай title с «N. », ограничь каждую задачу 900 токенами. В answer укажи номера шагов с итогами без повторного вывода матриц. Для систем проверь Φ(0)=I, Φ′(0)=A, Ψ(tₖ,tₖ)=0 и dΨ(tₖ+T,tₖ)/dT=Φ(tₖ+T,tₖ)B. При дискретизации выведи Ψ через интеграл и запиши x(tₖ₊₁)=Φ(tₖ₊₁,tₖ)x(tₖ)+Ψ(tₖ₊₁,tₖ)u(tₖ), T=tₖ₊₁−tₖ. Собирай якобианы из уже найденных производных. Для реле отдельно укажи амплитуду гармоники и усиление, используй ту же амплитуду и фазу в plot.
+    Для каждого требуемого графика верни отдельный шаг с ключами title, content и plot на одном уровне. plot — объект JSON, никогда не помещай его в текст content. В plot укажи title, x и y с label, массив series с формулами и annotations — массив точек {x,y,label}. Числа в координатах вычисли, не пиши выражения. Обозначь особые частоты. Проверь точки подстановкой.
+    Фазовый портрет — ОДНА серия с x и y от общего t, var=t, from и to внутри серии. Оси x₁ и x₂ без границ времени. Дай title «Фазовая траектория». Для временных кривых укажи короткие label без формул. Таблицы дискретных сигналов передавай с connect=false и при наличии общей формулы добавь y и var в ту же серию для проверки всех points. Сверь последний отсчёт с формулой.
+    Для кусочных функций используй max(a,b), min(a,b), abs или if(x>=0,a,b). Для сравнения точного сигнала и приближения на графике нужны только эти две кривые, без промежуточных слагаемых. Концы, нули, экстремумы и пересечения приложение вычислит само, не дублируй их в annotations и не угадывай координаты в тексте. Для других особых точек добавь annotations.
+    При линеаризации около равновесия сначала запиши исходные функции. До сборки матриц A и B выведи каждую частную производную по состояниям и входам. Покажи правило дифференцирования и промежуточное выражение, объясни нули. Затем подставь рабочую точку и покажи упрощение по условиям равновесия. Для скалярного уравнения аналогично выведи производную нелинейного члена.
+    Для гармонической линеаризации покажи график точного выхода и приближения за период, если заданы параметры, и расчёт постоянной составляющей и первой гармоники. Каждый интеграл вынеси в отдельную формулу между $$ и $$. Покажи пределы, разбиение на участки, первообразную и подстановку пределов. Длинные равенства дели на короткие строки.
+    Для передаточных функций в plot используй только объект transfer с полями chart, numerator и denominator. Коэффициенты массивами чисел по убыванию степеней s, включая нули. Для годографа Михайлова передай в denominator весь D(s), chart=mikhailov. Определи частоты пересечения осей, запиши их в frequencies. Для Найквиста chart=nyquist. Не совмещай transfer с series.
+    Для запроса частотных и временных характеристик дай отдельные шаги: АЧХ chart=magnitude, ФЧХ chart=phase (градусы), АФЧХ chart=polar, переходная chart=step, импульсная через series. Для ЛАЧХ chart=bode. Для частоты излома укажи frequencies. Необязательные from/to внутри transfer — диапазон частот (для step только to в секундах). При полюсе в нуле начни с положительной частоты. Для дБ используй lg. Не объединяй разные единицы на одной оси. Для корней, полюсов и отдельных точек укажи в series поле connect=false.
+    В промежуточных вычислениях пиши только проверенные равенства, каждую цепочку на отдельной строке. Убери ошибочные попытки и черновики. Для систем проверь подстановкой производные, начальные условия и выходы. Для дискретной модели покажи первый шаг по компонентам и таблицу, для гармонической линеаризации явно укажи коэффициенты при sin и cos. Не меняй обозначения между шагами. Сформируй answer по проверенным формулам.
+    Сверь answer с последним шагом, знаками корней и вычисленными функциями. Не называй границу устойчивости асимптотической устойчивостью. Ответ формулируй после расчётов.
     Кривая y(x) — поле y: формула от переменной x.var на отрезке x.from…x.to. Параметрическая кривая (годограф, АФЧХ, окружность) — поля x и y с формулами от своей переменной var на отрезке from…to: {"x": "k/(1+(w*T)^2)", "y": "-k*w*T/(1+(w*T)^2)", "var": "w", "from": 0, "to": 100}. Таблица значений — "points": [[x1, y1], [x2, y2]]. Несколько кривых на одном графике — несколько элементов series; несколько графиков — в разных шагах.
     Формулы — как в программировании: умножение * обязательно, ^ — степень, функции со скобками: sin, cos, tan, atan, atan2(y, x), sqrt, exp, ln, lg, abs; константы pi и e. Буквенные параметры задай числами в params; если в условии чисел нет, возьми удобные и скажи об этом в content. "log": true — логарифмическая шкала. y.from и y.to необязательны.
 """.trimIndent()
 
 /** Схемы модель рисует в SVG; правила — чтобы код без ошибок лёг в JSON и читался на телефоне. */
 private val SCHEME_RULE = """
-    Если к задаче нужна схема или рисунок (структурная схема САУ, электрическая цепь, чертёж к задаче по геометрии, рисунок сил в физике), добавь в соответствующий шаг поле svg — строку с SVG-кодом. Правила: обязательно viewBox (например, viewBox='0 0 400 300'); атрибуты пиши в одинарных кавычках; линии и текст чёрные, фон прозрачный; только line, polyline, polygon, path, rect, circle, ellipse, text, g и marker для стрелок; подписи — обычный текст с символами Unicode (не LaTeX), font-size 14–16, подписи не должны налезать на линии и друг на друга; без скриптов, картинок и внешних шрифтов. Графики функций рисуй через plot, а не через svg.
+    Для следующих типов структурных схем приложение само создаёт SVG из поля diagram в шаге. Передай только diagram без ручного svg, даже если нужен результат в SVG. Для дискретной модели x[k+1]=A x[k]+B u[k] с одним входом укажи {"kind":"discrete","A":[[a11,a12],[a21,a22]],"B":[b1,b2],"initial":[x10,x20]} с числовыми коэффициентами после подстановки параметров. Для суммы постоянной составляющей и усиленного входа y=g·u+c укажи {"kind":"affine","gain":g,"offset":c}, подставь числа, c — самостоятельный источник. Каждый diagram в отдельном шаге.
+    Для непрерывной модели с одним входом используй ту же структуру A, B, initial и kind=continuous. Для параллельных ветвей с общим входом и суммой выходов используй {"kind":"parallel","branches":["W₁(s)","W₂(s)"],"signs":[1,-1]}, от 2 до 4 ветвей. Для y=g·u+q·u₉₀+c при синусоидальном входе и опережении на 90° укажи {"kind":"harmonic","gain":g,"quadrature":q,"offset":c}. Все числовые параметры передай числами. Не отправляй одновременно diagram и svg.
+    При воспроизведении последовательной САУ с картинки обязательно используй поле control_system в шаге. Поля объекта: input и output — имена сигналов, blocks — строки с формулами звеньев через /, feedback — массив объектов с целыми after, before и строкой sign, при необходимости block. Звенья слева направо, нумерация с 1. Обратная связь от выхода after на сумматор перед before, знак + или -, block пропусти для единичной. Без обратной связи feedback пуст. Не более одной связи на сумматор. Обозначения Unicode, без LaTeX. Не упрощай параллельные ветви.
+    Для других топологий и рисунков (электрическая цепь, чертёж к задаче по геометрии, рисунок сил в физике), добавь в соответствующий шаг поле svg — строку с SVG-кодом. Правила: обязательно viewBox (например, viewBox='0 0 400 300'); атрибуты пиши в одинарных кавычках; линии и текст чёрные, фон прозрачный; только line, polyline, polygon, path, rect, circle, ellipse, text, g и marker для стрелок; подписи — обычный текст с символами Unicode (не LaTeX), font-size не меньше 22 и не меньше ширины viewBox / 24, подписи не должны налезать на линии и друг на друга; без скриптов, картинок и внешних шрифтов. Графики функций рисуй через plot, а не через svg.
 """.trimIndent()
 
 /** Больше — это уже не схема, а что-то пошедшее не так. */
@@ -105,7 +124,12 @@ data class StepPayload(
 
 /** Шаблон заданий в запросе: требования и примеры, картинки уже в base64. */
 @Serializable
-class TemplatePrompt(val name: String, val requirements: String, val examples: List<Example>) {
+class TemplatePrompt(
+    val name: String,
+    val requirements: String,
+    val examples: List<Example>,
+    val isVariant: Boolean = false,
+) {
     @Serializable
     class Example(
         val condition: String,
@@ -120,18 +144,23 @@ data class SolutionPayload(
     val answer: String,
     val steps: List<StepPayload>,
     val agentReport: LibraryAgentReport? = null,
+    val parallelAnswers: ParallelAnswers? = null,
 )
 
-class OpenAiClient {
+private val chatHttp = OkHttpClient.Builder()
+    .connectTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(120, TimeUnit.SECONDS)
+    .retryOnConnectionFailure(false)
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .build()
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .build()
+private val mimoHttp = chatHttp.forMimo()
 
+class OpenAiClient(
+    private val onCalculated: suspend (SolutionPayload) -> Unit = {},
+    private val onStage: (String) -> Unit = {},
+) {
     private val json = Json { ignoreUnknownKeys = true }
 
     /** График разбирается снисходительно: числа модель пишет и строками («2*pi»), и числами. */
@@ -142,7 +171,7 @@ class OpenAiClient {
     }
 
     private fun plot(el: JsonElement?): Plot? =
-        (el as? JsonObject)?.let { runCatching { plotJson.decodeFromJsonElement(Plot.serializer(), it) }.getOrNull() }
+        (el as? JsonObject)?.let { runCatching { plotJson.decodeFromJsonElement(Plot.serializer(), it.normalizePlot()) }.getOrNull() }
 
     /** Сам SVG без обёрток: модели любят окружать его ```svg … ``` и пояснениями. */
     private fun svg(el: JsonElement?): String? {
@@ -168,12 +197,54 @@ class OpenAiClient {
         agentProgress: suspend (LibraryAgentReport) -> Unit = {},
     ): SolutionPayload =
         withContext(Dispatchers.IO) {
-            val userContent = taskContent(images, text, formatText, formatSampleBase64, template)
-            val messages = buildJsonArray {
-                add(systemMessage(settings))
-                add(message("user", userContent))
+            val task = text.orEmpty()
+            val explicit = LibraryTools.explicitSearch(task)
+            suspend fun askModel(): SolutionPayload {
+                val userContent = taskContent(images, text, formatText, formatSampleBase64, template)
+                val messages = buildJsonArray {
+                    add(systemMessage(settings))
+                    add(message("user", userContent))
+                }
+                return withModelLimit(settings) {
+                    complete(settings, messages, libraryTools, explicit, agentProgress, task)
+                }
             }
-            complete(settings, messages, libraryTools, LibraryTools.explicitSearch(text.orEmpty()), agentProgress)
+            // Never infer edited picture labels from the old text, or bypass an explicit library request.
+            val canCalculate = images.isEmpty() && formatText.isNullOrBlank() && formatSampleBase64 == null &&
+                (template == null || template.isVariant) && !explicit
+            if (!canCalculate) return@withContext askModel()
+            supervisorScope {
+                // The network deadline runs independently. A failed POST must not cancel the calculation.
+                val remote = if (settings.apiKey.isBlank()) null else async { askModel() }
+                val local = withContext(Dispatchers.Default) { localSystem(task) }
+                    ?.let { redactPayload(it, settings.apiKey) }
+                if (local == null) return@supervisorScope remote?.await() ?: askModel()
+                if (remote == null) return@supervisorScope local
+                onCalculated(local)
+                val label = if (settings.isMimo()) "MiMo" else "Нейросеть"
+                val model = try {
+                    remote.await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val reason = when (e) {
+                        is MimoTimeout, is java.net.SocketTimeoutException -> "время ожидания истекло"
+                        is ApiException -> e.httpCode?.let { "ошибка HTTP $it" } ?: "ответ не удалось обработать"
+                        else -> "не удалось получить ответ"
+                    }
+                    return@supervisorScope local.copy(answer = "$label — $reason.\n\n" + local.answer)
+                }
+                fun List<StepPayload>.labelled(name: String) = map { step ->
+                    step.copy(title = if (step.title.isBlank()) name else "$name · ${step.title}")
+                }
+                val answers = ParallelAnswers(local.answer.removePrefix("Пересчитано по условию.\n"), label, model.answer, local.steps.size)
+                local.copy(
+                    answer = answers.combined(),
+                    parallelAnswers = answers,
+                    steps = local.steps.labelled("Калькулятор") + model.steps.labelled(label),
+                    agentReport = model.agentReport,
+                )
+            }
         }
 
     /**
@@ -190,7 +261,10 @@ class OpenAiClient {
         agentProgress: suspend (LibraryAgentReport) -> Unit = {},
     ): SolutionPayload =
         withContext(Dispatchers.IO) {
-            complete(settings, followUpMessages(settings, base, question, template), libraryTools, LibraryTools.explicitSearch(question), agentProgress)
+            withModelLimit(settings) {
+                complete(settings, followUpMessages(settings, base, question, template), libraryTools,
+                    LibraryTools.explicitSearch(question), agentProgress, question)
+            }
         }
 
     /** [template] — шаблон, по которому нужно ответить на дополнение: уходит прямо перед вопросом. */
@@ -274,6 +348,10 @@ class OpenAiClient {
             steps.forEach { step ->
                 add(buildJsonObject {
                     put("title", step.title)
+                    step.plot?.let { plot ->
+                        val encoded = json.encodeToJsonElement(Plot.serializer(), plot)
+                        if (encoded.toString().length <= 4000) put("plot", encoded)
+                    }
                     // Код схемы большой, а для продолжения разговора хватит упоминания.
                     put("content", if (step.svg != null) step.content + "\n[схема]" else step.content)
                 })
@@ -292,7 +370,7 @@ class OpenAiClient {
     }
 
     private suspend fun complete(settings: ApiSettings, messages: JsonArray, libraryTools: LibraryTools? = null,
-        forceSearch: Boolean = false, progress: suspend (LibraryAgentReport) -> Unit = {}): SolutionPayload {
+        forceSearch: Boolean, progress: suspend (LibraryAgentReport) -> Unit, task: String): SolutionPayload {
         requireImageSupport(settings, messages)
         if (libraryTools != null) {
             if (settings.apiKey.isBlank()) throw ApiConfigurationException("API-ключ не задан. Откройте настройки и введите ключ.")
@@ -304,7 +382,7 @@ class OpenAiClient {
                 thinkingToolMode = adapter.thinkingToolMode(settings),
                 requireReasoning = adapter.requireReasoning,
                 autoToolsOnly = adapter.autoToolsOnly) { executeMessage(settings, it) }.run(messages, forceSearch)
-            return redactPayload(parseSolution(result.content).copy(agentReport = result.report), settings.apiKey)
+            return checkedSolution(settings, result.content, task, result.report, progress)
         }
         fun body(jsonMode: Boolean) = buildJsonObject {
             put("model", settings.model)
@@ -318,7 +396,80 @@ class OpenAiClient {
             // Не все OpenAI-совместимые серверы знают response_format — повторяем без него.
             if (e.httpCode == 400 || e.httpCode == 422) execute(settings, body(jsonMode = false)) else throw e
         }
-        return redactPayload(parseSolution(raw), settings.apiKey)
+        return checkedSolution(settings, raw, task, null, progress)
+    }
+
+    /** Одна попытка на все дефекты. Исправление не может заменить решение или исправные рисунки. */
+    private suspend fun checkedSolution(
+        settings: ApiSettings, raw: String, task: String, report: LibraryAgentReport?,
+        progress: suspend (LibraryAgentReport) -> Unit,
+    ): SolutionPayload {
+        onStage("Проверяю решение")
+        val issues = mutableListOf<DrawingIssue>()
+        val parsed = redactPayload(parseSolution(raw, issues).copy(agentReport = report), settings.apiKey)
+        if (parsed.steps.lastOrNull()?.title == PARTIAL_TITLE) return parsed
+        val original = parsed.checkAnswer()
+            .verifyContinuous(task).checkInitialValues(task).verifyState(task).verifyHarmonics(task)
+        val steps = original.steps.map { step ->
+            if (step.content.startsWith("Проверка вычислений.") || step.title.startsWith("Проверка по рекурсии")) step
+            else step.checkEqualities()
+        }.toMutableList()
+        val expected = requiredDrawings(task.ifBlank { original.problem })
+        for ((kind, count) in expected.groupingBy { it }.eachCount()) {
+            val present = steps.indices.count { i ->
+                (if (kind == "plot") steps[i].plot != null else steps[i].svg != null) ||
+                    issues.any { it.index == i && it.kind == kind }
+            }
+            repeat((count - present).coerceAtLeast(0)) {
+                issues += DrawingIssue(steps.size, kind, "Отсутствует обязательный рисунок", "")
+                steps += StepPayload(if (kind == "plot") "График" else "Схема", "")
+            }
+        }
+        if (issues.isEmpty() || (settings.apiKey.isNotBlank() && raw.contains(settings.apiKey))) return original
+        var accounting = original.agentReport
+        val fixes = if ((accounting?.posts ?: 0) < 4 && issues.size <= 12) {
+            val prompt = buildString {
+                appendLine("Исправь только перечисленные рисунки. Верни JSON {\"steps\":[...]} строго по порядку, один объект на дефект. Для plot дай поле plot, для scheme — diagram, control_system или svg. Без текста решения.")
+                appendLine(task.take(2000))
+                appendLine(original.problem.take(2500))
+                appendLine(original.answer.take(1000))
+                issues.forEachIndexed { i, issue ->
+                    val step = steps[issue.index]
+                    appendLine("${i+1}. ${issue.kind}: ${issue.reason}. ${step.title} ${step.content.take(1200)} ${issue.source.take(3000)}")
+                }
+            }
+            val body = buildJsonObject {
+                put("model", settings.model)
+                putJsonArray("messages") {
+                    add(message("system", JsonPrimitive(PLOT_RULE + "\n" + SCHEME_RULE)))
+                    add(message("user", JsonPrimitive(prompt)))
+                }
+            }.redactSecret(settings.apiKey).jsonObject
+            accounting = accounting?.copy(posts = accounting.posts + 1)
+            accounting?.let { progress(it) }
+            try {
+                val response = execute(settings, body)
+                redactPayload(parseSolution(response), settings.apiKey).steps.takeIf { it.size == issues.size }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        issues.forEachIndexed { i, issue ->
+            val step = steps[issue.index]
+            val fix = fixes?.get(i)
+            steps[issue.index] = when {
+                issue.kind == "plot" && plotError(fix?.plot) == null -> step.copy(plot = fix?.plot)
+                issue.kind == "scheme" && validSvg(fix?.svg) -> step.copy(svg = fix?.svg)
+                else -> {
+                    val name = if (issue.kind == "plot") "график" else "схему"
+                    step.copy(content = (step.content + "\n\nНе удалось проверить $name. " + issue.reason + ".").trim(),
+                        plot = if (issue.kind == "plot") step.plot?.checkedAnnotations() else step.plot)
+                }
+            }
+        }
+        return original.copy(steps = steps, agentReport = accounting)
     }
 
     /** A provider may echo credentials in its response; none may reach history or checkpoints. */
@@ -452,10 +603,12 @@ class OpenAiClient {
                 put("messages", messages)
                 if (jsonMode) put("response_format", buildJsonObject { put("type", "json_object") })
             }
-            val raw = try {
-                execute(quick, body(jsonMode = true))
-            } catch (e: ApiException) {
-                if (e.httpCode == 400 || e.httpCode == 422) execute(quick, body(jsonMode = false)) else throw e
+            val raw = withModelLimit(quick) {
+                try {
+                    execute(quick, body(jsonMode = true))
+                } catch (e: ApiException) {
+                    if (e.httpCode == 400 || e.httpCode == 422) execute(quick, body(jsonMode = false)) else throw e
+                }
             }
             val found = parseTaskDescription(raw)
             if (settings.apiKey.isBlank()) found else {
@@ -519,12 +672,17 @@ class OpenAiClient {
             throw ApiConfigurationException("API-ключ не задан. Откройте настройки и введите ключ.")
         }
         val url = apiEndpoint(settings.baseUrl)
+        val mimo = settings.isMimo()
+        val payload = if (mimo) JsonObject(body + ("stream" to JsonPrimitive(true))) else body
+        onStage(if (mimo) "Жду ответа MiMo" else "Жду ответа модели")
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${settings.apiKey}")
-            .post(configuredApiBody(settings, body).toString().toRequestBody("application/json".toMediaType()).oneShot())
+            .post(configuredApiBody(settings, payload).toString().toRequestBody("application/json".toMediaType()).oneShot())
             .build()
-        val resp = client.newCall(request).awaitResponse()
+        val call = (if (mimo) mimoHttp else chatHttp).newCall(request)
+        val resp = call.awaitResponse(if (mimo) settings.apiKey else null, onStage)
+        resp.streamed?.let { return it }
         val respBody = resp.body
         if (!resp.isSuccessful) {
             val apiMessage = try {
@@ -556,7 +714,7 @@ class OpenAiClient {
         }
     }
 
-    internal fun parseSolution(raw: String): SolutionPayload {
+    internal fun parseSolution(raw: String, issues: MutableList<DrawingIssue>? = null): SolutionPayload {
         var text = raw.trim()
         if (text.startsWith("```")) {
             text = text.removePrefix("```json").removePrefix("```").trim()
@@ -565,39 +723,88 @@ class OpenAiClient {
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start < 0 || end <= start) throw ApiException("Модель вернула ответ не в формате JSON")
-        text = text.substring(start, end + 1)
+        text = text.substring(start)
 
         // Модели нередко не экранируют «\» в LaTeX (\omega, \frac) — экранируем сами. Правильный JSON
         // от этого не меняется: допустимые escape остаются как есть.
         val repaired = JSON_ESCAPE.replace(text) { m -> if (m.groups[2] != null) m.value else "\\" + m.value }
+        var partial = false
         val obj = try {
-            json.parseToJsonElement(repaired).jsonObject
+            json.parseToJsonElement(repaired.substringBeforeLast('}') + "}").jsonObject
         } catch (e: Exception) {
-            throw ApiException("Не удалось разобрать ответ модели")
+            val prefix = completeStepPrefix(repaired)
+            partial = true
+            prefix?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+                ?: throw ApiException("Не удалось разобрать ответ модели")
         }
         // Обратные кавычки markdown на экране только мешают.
         fun clean(s: String) = s.replace("`", "").trim()
         val problem = obj["problem"]?.jsonPrimitive?.contentOrNull?.let(::clean) ?: "Условие не распознано"
         val answer = obj["answer"]?.jsonPrimitive?.contentOrNull?.let(::clean) ?: "—"
-        val steps = (obj["steps"] as? JsonArray)?.mapNotNull { el ->
-            when (el) {
-                is JsonObject -> StepPayload(
-                    title = el["title"]?.jsonPrimitive?.contentOrNull?.let(::clean) ?: "Шаг",
-                    content = el["content"]?.jsonPrimitive?.contentOrNull?.let(::clean) ?: "",
-                    plot = plot(el["plot"]),
-                    svg = svg(el["svg"] ?: el["scheme"]),
-                )
-
-                is JsonPrimitive -> StepPayload(title = "Шаг", content = clean(el.content))
-                else -> null
+        val steps = mutableListOf<StepPayload>()
+        fun addStep(el: JsonObject, title: String) {
+            val plotSource = el["plot"]?.takeUnless { it == JsonNull }
+            val schemeSource = listOf("diagram", "control_system", "svg", "scheme").firstNotNullOfOrNull { key ->
+                el[key]?.takeUnless { it == JsonNull }
             }
-        } ?: emptyList()
-        // Бывает, что график или схему кладут не в шаг, а рядом с ответом, — тогда это отдельный шаг.
-        val loosePlots = (listOf(obj["plot"]) + ((obj["plots"] as? JsonArray) ?: emptyList())).mapNotNull(::plot)
-        val plotSteps = loosePlots.map { StepPayload(title = it.title ?: "График", content = "", plot = it) }
-        val schemeSteps = listOfNotNull(svg(obj["svg"] ?: obj["scheme"]))
-            .map { StepPayload(title = "Схема", content = "", svg = it) }
-        return SolutionPayload(problem, answer, steps + plotSteps + schemeSteps)
+            val rawContent = (el["content"] as? JsonPrimitive)?.contentOrNull?.let(::clean).orEmpty()
+            val embedded = extractPlots(rawContent)
+            val sources = (listOfNotNull(plotSource) + (el["plots"] as? JsonArray).orEmpty() + embedded.plots).distinct()
+            val graphs = sources.flatMap { source ->
+                val parsed = plot(source)
+                if (parsed == null) listOf(source to null)
+                else parsed.separateCharacteristics().map { source to it }
+            }
+            val drawing = if (schemeSource is JsonObject) runCatching {
+                if ("kind" in schemeSource) plotJson.decodeFromJsonElement(SignalDiagram.serializer(), schemeSource).render()
+                else json.decodeFromJsonElement(ControlSystem.serializer(), schemeSource).render()
+            }.getOrNull() else svg(schemeSource)
+            val badScheme = issues != null && schemeSource != null && !validSvg(drawing)
+            if (badScheme) issues?.add(DrawingIssue(steps.size, "scheme", "Проверь связи, знаки и формат схемы", schemeSource.toString()))
+            val stepTitle = (el["title"] as? JsonPrimitive)?.contentOrNull?.let(::clean) ?: title
+            repeat(maxOf(1, graphs.size)) { index ->
+                val pair = graphs.getOrNull(index)
+                val source = pair?.second
+                // Годограф W(jω) и годограф характеристического полинома — разные рисунки.
+                val response = source?.title?.contains("W(jω)", true) == true &&
+                    source.x.label?.contains("Re W", true) == true && source.y.label?.contains("Im W", true) == true
+                fun caption(s: String) = if (response) s.replace("Годограф Михайлова", "АФЧХ", true) else s
+                val graph = if (response) source?.copy(title = source.title?.let(::caption)) else source
+                val normalized = graph?.phaseTrajectory(stepTitle)
+                val conflicts = normalized?.tableConflicts().orEmpty()
+                val checked = normalized?.withoutConflicts(conflicts)?.checkedAnnotations()
+                val dropped = graph != null && checked != null && checked.annotations.size < graph.annotations.size
+                val content = listOfNotNull(
+                    embedded.content.takeIf { index == 0 },
+                    conflicts.values.joinToString("\n").takeIf { it.isNotBlank() },
+                ).joinToString("\n\n")
+                if (issues != null && pair != null) {
+                    val error = if (dropped && checked?.annotations?.isEmpty() == true && graphs.size == 1)
+                        plotError(graph) else plotError(checked)
+                    if (error != null) issues += DrawingIssue(steps.size, "plot", error, pair.first.toString())
+                }
+                steps += StepPayload(
+                    title = if (index == 0 && ('$' !in stepTitle || checked?.title.isNullOrBlank())) caption(stepTitle)
+                        else checked?.title ?: "График",
+                    content = content,
+                    plot = checked, svg = drawing.takeIf { index == 0 && !badScheme },
+                )
+            }
+        }
+        (obj["steps"] as? JsonArray)?.forEach { el ->
+            if (el is JsonObject) addStep(el, "Шаг")
+            else if (el is JsonPrimitive) addStep(buildJsonObject { put("content", el) }, "Шаг")
+        }
+        for (el in listOfNotNull(obj["plot"]) + ((obj["plots"] as? JsonArray) ?: emptyList())) {
+            if (el != JsonNull) addStep(buildJsonObject { put("plot", el) }, plot(el)?.title ?: "График")
+        }
+        val scheme = obj.filter { (k,v) -> k in setOf("diagram", "control_system", "svg", "scheme") && v != JsonNull }
+        if (scheme.isNotEmpty()) addStep(JsonObject(scheme), "Схема")
+        if (partial) {
+            steps += StepPayload(PARTIAL_TITLE, "Сохранены только завершённые шаги. Решение может быть неполным.")
+            return SolutionPayload(problem, "Неполный ответ", steps)
+        }
+        return SolutionPayload(problem, answer, steps)
     }
 }
 
@@ -605,10 +812,11 @@ private data class HttpResponse(
     val code: Int,
     val isSuccessful: Boolean,
     val body: String,
+    val streamed: JsonObject? = null,
 )
 
 /** Читает тело в callback OkHttp; отмена корутины закрывает сокет и освобождает response. */
-private suspend fun Call.awaitResponse(): HttpResponse = suspendCancellableCoroutine { continuation ->
+private suspend fun Call.awaitResponse(streamKey: String?, onStage: (String) -> Unit): HttpResponse = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, e: IOException) {
@@ -622,11 +830,11 @@ private suspend fun Call.awaitResponse(): HttpResponse = suspendCancellableCorou
             }
             val result = try {
                 response.use {
-                    HttpResponse(
-                        code = it.code,
-                        isSuccessful = it.isSuccessful,
-                        body = it.body?.string().orEmpty(),
-                    )
+                    val body = it.body
+                    if (streamKey != null && it.isSuccessful && body != null &&
+                        body.contentType()?.subtype == "event-stream") {
+                        HttpResponse(it.code, true, "", readMimoStream(body.source(), streamKey, onStage))
+                    } else HttpResponse(it.code, it.isSuccessful, body?.string().orEmpty())
                 }
             } catch (e: Exception) {
                 continuation.resumeWithException(e)

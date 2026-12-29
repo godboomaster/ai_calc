@@ -86,6 +86,7 @@ dependencies {
     implementation(libs.jlatexmath.font.greek)
     // Схемы: модель присылает SVG, приложение рисует его само.
     implementation(libs.androidsvg)
+    implementation(libs.mlkit.text.recognition)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.junit)

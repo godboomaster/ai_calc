@@ -53,6 +53,7 @@ data class ReadingSession(
     val solutionScroll: ListPosition? = null,
     val answerScroll: Int = 0,
     val collapsedBlocks: Set<String> = emptySet(),
+    val showModel: Boolean? = null,
 )
 
 @Serializable

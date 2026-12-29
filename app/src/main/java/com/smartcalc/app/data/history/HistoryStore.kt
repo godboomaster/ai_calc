@@ -44,6 +44,15 @@ data class FollowUp(
     val agentReport: LibraryAgentReport? = null,
 )
 
+/** The snapshot retains both answers and the boundary between their steps. */
+@Serializable
+data class ParallelAnswers(
+    val calculator: String, val modelName: String, val model: String,
+    val calculatorStepCount: Int? = null,
+) {
+    fun combined() = "**Калькулятор**\n$calculator\n\n**$modelName**\n$model"
+}
+
 @Serializable
 data class Solution(
     val id: String = UUID.randomUUID().toString(),
@@ -64,6 +73,7 @@ data class Solution(
     val source: String? = null,
     /** Actually read versions, not a mathematical verification or a generated citation. */
     val agentReport: LibraryAgentReport? = null,
+    val parallelAnswers: ParallelAnswers? = null,
 ) {
     /** Есть ли под условием подпись: шаблон, формат или откуда решение. */
     val hasCaption: Boolean get() = template != null || format != null || source != null
@@ -135,6 +145,8 @@ class HistoryStore internal constructor(private val filesDir: File) {
             writeAtomically(updated)
             _items.value = updated
             cleanupImages(removedImages, updated)
+            runCatching { com.smartcalc.app.data.plot.PlotNotes.deleteOwner(filesDir, id) }
+            Unit
         }
     }
 

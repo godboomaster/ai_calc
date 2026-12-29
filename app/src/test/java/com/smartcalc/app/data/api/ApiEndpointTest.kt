@@ -12,6 +12,8 @@ class ApiEndpointTest {
         for (host in listOf("api.xiaomimimo.com", "token-plan-cn.xiaomimimo.com"))
             for (model in listOf("mimo-v2.5", "mimo-v2.5-pro", "mimo-v2.6-flash", "mimo-v2.6-pro", "mimo-v2.6-pro-ultraspeed")) {
                 val settings = ApiSettings(baseUrl = "https://$host/v1", model = model)
+                assertFalse(settings.thinkingEnabled)
+                assertEquals("disabled", configuredApiBody(settings, body)["thinking"]!!.jsonObject["type"]!!.jsonPrimitive.content)
                 val capability = apiAdapter(settings)
                 assertEquals(ApiFormat.THINKING_TYPE, capability.format)
                 assertTrue(capability.requireReasoning)

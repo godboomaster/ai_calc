@@ -9,9 +9,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.smartcalc.app.SolutionViewModel
+import com.smartcalc.app.data.history.SolutionVersion
+import com.smartcalc.app.ui.solution.VersionPicker
 import com.smartcalc.app.data.search.FoundSolution
 import com.smartcalc.app.data.search.SearchEntry
 import com.smartcalc.app.data.library.source.SourceSegmentRef
@@ -40,18 +43,33 @@ internal fun TaskPreviewScreen(
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val solution = remember(entry) { FoundSolution.of(entry) }
+    val scroll = rememberScrollState()
+    var editingVariant by rememberSaveable(entry.key) { mutableStateOf(false) }
+    val original = entry.originalExample
+    if (editingVariant && original != null) {
+        val solving by vm.solving.collectAsState()
+        TaskVariantScreen(original, solving, onBack = { editingVariant = false }) { condition, includeImages, labels ->
+            if (vm.solveVariant(condition, original, includeImages, labels)) onUse()
+        }
+        return
+    }
+    val originalSolution = remember(entry) { FoundSolution.of(entry) }
+    var model by rememberSaveable(entry.key) { mutableStateOf(false) }
+    val version = remember(originalSolution, model) { SolutionVersion(originalSolution, model) }
+    val solution = version.solution
     BackHandler { if (!busy) onBack() }
     Column(Modifier.fillMaxSize()) {
-        TopAppBar(title = { Text("Просмотр задачи") }, navigationIcon = {
+        TopAppBar(title = { Text("Задача", maxLines = 1) }, navigationIcon = {
             IconButton(onClick = onBack, enabled = !busy) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Назад к списку")
             }
         }, actions = {
+            entry.library?.let { TaskStar(vm, it.id) }
             onEdit?.let { TextButton(onClick = it, enabled = !busy) { Text("Изменить") } }
             QuickHideButton()
         })
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+        VersionPicker(version) { model = it }
+        Column(Modifier.weight(1f).verticalScroll(scroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(listOfNotNull(entry.source.label, entry.type).joinToString(" · "),
                 style = MaterialTheme.typography.labelLarge)
@@ -66,6 +84,9 @@ internal fun TaskPreviewScreen(
             }
             Text("Условие", style = MaterialTheme.typography.titleMedium)
             MathText(solution.problem)
+            if (original != null) {
+                OutlinedButton(onClick = { editingVariant = true }, enabled = !busy) { Text("Решить свой вариант") }
+            }
             StepImages(entry.conditionImages.ifEmpty { listOfNotNull(solution.imagePath) })
             if (entry.history == null) {
                 Text("Решение", style = MaterialTheme.typography.titleMedium)
@@ -73,11 +94,11 @@ internal fun TaskPreviewScreen(
                 StepImages(entry.solutionImages)
                 if (entry.solution.isBlank() && entry.solutionImages.isEmpty()) Text("Решение пока не добавлено")
             } else {
-                solution.steps.forEach { step ->
+                solution.steps.forEachIndexed { stepIndex, step ->
                     Text(step.title, style = MaterialTheme.typography.titleMedium)
                     MathText(step.content)
                     StepImages(step.images)
-                    step.plot?.let { PlotView(it, container = MaterialTheme.colorScheme.surfaceVariant) }
+                    step.plot?.let { PlotView(it, owner = solution.id, step = stepIndex + version.stepOffset, container = MaterialTheme.colorScheme.surfaceVariant) }
                     step.svg?.let { SchemeView(it) }
                 }
             }
@@ -88,11 +109,11 @@ internal fun TaskPreviewScreen(
                 HorizontalDivider()
                 Text("Дополнение ${index + 1}", style = MaterialTheme.typography.titleMedium)
                 MathText(followUp.question)
-                followUp.steps.forEach { step ->
+                followUp.steps.forEachIndexed { stepIndex, step ->
                     Text(step.title, style = MaterialTheme.typography.titleSmall)
                     MathText(step.content)
                     StepImages(step.images)
-                    step.plot?.let { PlotView(it, container = MaterialTheme.colorScheme.surfaceVariant) }
+                    step.plot?.let { PlotView(it, owner = solution.id, group = index + 1, step = stepIndex, container = MaterialTheme.colorScheme.surfaceVariant) }
                     step.svg?.let { SchemeView(it) }
                 }
                 MathText(followUp.answer)
@@ -106,7 +127,11 @@ internal fun TaskPreviewScreen(
                     busy = true
                     error = null
                     scope.launch {
-                        try { vm.openFound(entry); onUse() }
+                        try {
+                            vm.openFound(entry)
+                            if (version.pair != null) vm.selectVersion(model)
+                            onUse()
+                        }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { error = "Не удалось открыть на калькуляторе. Попробуйте ещё раз." }
                         finally { busy = false }

@@ -21,13 +21,15 @@ class DocumentRecognitionTransport : RecognitionTransport {
     private val client = OkHttpClient.Builder().callTimeout(120, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS).connectTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
+    private val mimoClient = client.forMimo()
+
     override suspend fun post(settings: ApiSettings, body: JsonObject): RecognitionHttpResponse {
         require(settings.apiKey.isNotBlank()) { "API-ключ не задан" }
         val request = Request.Builder().url(apiEndpoint(settings.baseUrl))
             .header("Authorization", "Bearer ${settings.apiKey}")
             .post(configuredApiBody(settings, body).toString().toRequestBody("application/json".toMediaType())).build()
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = (if (settings.isMimo()) mimoClient else client).newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {

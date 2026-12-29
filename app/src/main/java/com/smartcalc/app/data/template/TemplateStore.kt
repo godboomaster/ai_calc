@@ -61,6 +61,8 @@ data class TaskTemplate(
     val requirements: String = "",
     val examples: List<TemplateExample> = emptyList(),
     val updated: Long = System.currentTimeMillis(),
+    // Set only by the variant action, never by imported templates.
+    @kotlinx.serialization.Transient val isVariant: Boolean = false,
 )
 
 /** Картинка в редакторе шаблона: уже сохранённая ([path]) или только что выбранная ([bytes]). */

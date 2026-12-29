@@ -31,6 +31,8 @@ class SearchEntry(
     val history: Solution? = null,
     val library: LibraryMetadata? = null,
     val answer: String = "",
+    /** Исходник для своего варианта. Поисковый текст может включать дополнения из истории. */
+    val originalExample: TemplateExample? = null,
 ) {
     internal val conditionTerms = TaskSearch.terms(condition)
     internal val solutionTerms = TaskSearch.terms(solution)
@@ -95,6 +97,7 @@ object TaskSearch {
 
     internal fun stem(word: String): String {
         val w = word.lowercase().replace('ё', 'е')
+            .replaceFirst("дискритизац", "дискретизац")
         val ending = ENDINGS.firstOrNull { w.endsWith(it) && w.length - it.length >= MIN_WORD }
         return if (ending == null) w else w.dropLast(ending.length)
     }
@@ -200,7 +203,8 @@ object TaskSearch {
                     val saved = savedById[FoundSolution.idOf(key)]
                     val searchable = listOfNotNull(ex.solution, ex.answer, saved?.searchableText()).joinToString("\n")
                     result += SearchEntry(key, source, section.name, ex.condition, searchable, ex.conditionImages, ex.solutionImages,
-                        history = saved, library = ex.library.takeIf { source == FoundSource.BASE }, answer = ex.answer)
+                        history = saved, library = ex.library.takeIf { source == FoundSource.BASE }, answer = ex.answer,
+                        originalExample = ex)
                 }
             }
         }

@@ -19,6 +19,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.smartcalc.app.MainActivity
 import com.smartcalc.app.SmartCalcApplication
 import com.smartcalc.app.SolutionViewModel
+import com.smartcalc.app.data.search.TaskSearch
+import com.smartcalc.app.data.template.TaskTemplate
+import com.smartcalc.app.data.template.TemplateExample
+import com.smartcalc.app.ui.search.TaskPreviewScreen
 import com.smartcalc.app.ui.template.TemplatesScreen
 import com.smartcalc.app.ui.theme.SmartCalcTheme
 import kotlinx.coroutines.runBlocking
@@ -28,7 +32,7 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 
-/** Real screens at 200%, synthetic errors only; optional pause for Computer Use inspection. */
+/** Checks the library layout at 200% font scale with simulated errors. */
 class LibraryLayoutDeviceTest {
     private val ui = createAndroidComposeRule<MainActivity>()
     @get:Rule val isolatedApp: RuleChain = RuleChain.outerRule(object : ExternalResource() {
@@ -90,6 +94,26 @@ class LibraryLayoutDeviceTest {
         val reference = ui.onNode(hasClickAction() and hasAnyDescendant(hasText(action)), useUnmergedTree = true)
             .fetchSemanticsNode()
         assertEquals("Error must align with the surrounding content", reference.boundsInRoot.left, error.boundsInRoot.left, 1f)
+    }
+
+    @Test fun libraryVariantPrefillsConditionAndBackDiscardsOnlyTheCopy() {
+        val condition = "Решите уравнение 2x + 5 = 13."
+        val original = TemplateExample(condition = condition, solution = "2x = 8, откуда x = 4.")
+        val section = TaskTemplate(name = "Алгебра", examples = listOf(original))
+        val entry = TaskSearch.entries(listOf(section), emptyList(), emptyList()).single()
+        val viewModel = vm
+        screen { TaskPreviewScreen(viewModel, entry, onBack = {}, onUse = {}, onSource = {}) }
+
+        fun openVariant() = ui.onNodeWithText("Решить свой вариант").performScrollTo().performClick()
+        openVariant()
+        val field = ui.onNode(hasSetTextAction()).assertTextContains(condition)
+        field.performTextReplacement(" ")
+        ui.onNodeWithText("Решить вариант").assertIsNotEnabled()
+        field.performTextReplacement(condition.replace("13", "19"))
+        ui.onNodeWithText("Решить вариант").assertIsEnabled().assertIsDisplayed()
+        ui.onNodeWithContentDescription("Назад").performClick()
+        openVariant()
+        ui.onNode(hasSetTextAction()).assertTextContains(condition)
     }
 
     @Test fun addMaterialErrorAlignsWithContentAndCanBeDismissed() {

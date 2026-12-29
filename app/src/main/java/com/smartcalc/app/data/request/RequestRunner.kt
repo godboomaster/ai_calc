@@ -26,6 +26,25 @@ class RequestRunner<T>(
     private var job: Job? = null
     private val mutableState = MutableStateFlow(journal.state.value)
     val state = mutableState.asStateFlow()
+    // UI progress is ephemeral. Do not journal fragments or wake history observers for every token.
+    private val mutableStage = MutableStateFlow("")
+    val stage = mutableStage.asStateFlow()
+    private val mutablePreview = MutableStateFlow<T?>(null)
+    val preview = mutablePreview.asStateFlow()
+
+    internal fun showPreview(record: RequestRecord, value: T) = synchronized(lock) {
+        val current = mutableState.value
+        if (current != null && current.active && current.id == record.id && current.startedAt == record.startedAt) {
+            mutablePreview.value = value
+        }
+    }
+
+    internal fun report(record: RequestRecord, stage: String) = synchronized(lock) {
+        val current = mutableState.value
+        if (current != null && current.active && current.id == record.id && current.startedAt == record.startedAt) {
+            mutableStage.value = stage
+        }
+    }
 
     private val recovery = scope.launch {
         try {
@@ -51,6 +70,8 @@ class RequestRunner<T>(
         val previous = job
         previous?.cancel()
         val owner = ++generation
+        mutablePreview.value = null
+        mutableStage.value = "Подготовка условия"
         mutableState.value = record
         // Must be called synchronously while the submitting Activity is still foreground.
         val startError = try { startService(); null } catch (e: Exception) { e }
@@ -102,6 +123,8 @@ class RequestRunner<T>(
         val previous = job
         previous?.cancel()
         val owner = ++generation
+        mutableStage.value = ""
+        mutablePreview.value = null
         mutableState.value = record
         scope.launch {
             if (owns(owner)) try { journal.replace(state.value) } catch (_: Exception) { /* Keep visible status. */ }
@@ -141,6 +164,12 @@ class RequestRunner<T>(
 
     private fun owns(owner: Long) = synchronized(lock) { generation == owner }
     private fun publish(owner: Long, record: RequestRecord?) = synchronized(lock) {
-        if (generation == owner) mutableState.value = record
+        if (generation == owner) {
+            if (record?.active != true) {
+                mutableStage.value = ""
+                mutablePreview.value = null
+            }
+            mutableState.value = record
+        }
     }
 }

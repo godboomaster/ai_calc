@@ -65,6 +65,7 @@ object Routes {
     const val SEARCH = "search?q={q}"
     const val LIBRARY = "library"
     const val LIBRARY_EDIT = "library/section?id={id}&example={example}"
+    const val SAVED_TASKS = "library/saved"
     const val LIBRARY_FILES = "library/files"
     const val LIBRARY_ADD = "library/add"
     const val LIBRARY_IMPORT = "library/import"
@@ -106,12 +107,13 @@ private fun AppSession(vm: SolutionViewModel) {
             restoreState = true
         }
     }
-    val solution by vm.current.collectAsState()
+    val version = vm.version.collectAsState().value
+    val solution = version?.solution
     val shown by vm.shown.collectAsState()
     val solving by vm.solving.collectAsState()
     val error by vm.error.collectAsState()
     // Новая задача, дополнение или выбор из истории начинают новый сеанс чтения.
-    val readingKey = "${solution?.id}:${solution?.followUps?.size}:$shown"
+    val readingKey = "${solution?.id}:${solution?.followUps?.size}:$shown:${version?.showModel == true}"
     var readingReturn by rememberSaveable {
         val saved = vm.session.value.reading
         mutableStateOf(when (saved.target) {
@@ -229,6 +231,7 @@ private fun AppSession(vm: SolutionViewModel) {
                     onOpenConnections = { nav.navigate("settings?section=connections") },
                     onOpenFormat = { nav.navigate(Routes.FORMAT) },
                     onOpenTemplates = { nav.navigate(Routes.TEMPLATES) },
+                    onOpenSaved = { nav.navigate(Routes.SAVED_TASKS) },
                     onOpenSearch = { query -> nav.navigate(Routes.search(query)) },
                 )
             }
@@ -248,6 +251,7 @@ private fun AppSession(vm: SolutionViewModel) {
                     onBack = { nav.popBackStack() },
                     onOpenLibrary = { libraryTab(Routes.LIBRARY) },
                     onOpenFiles = { libraryTab(Routes.LIBRARY_FILES) },
+                    onSaved = { nav.navigate(Routes.SAVED_TASKS) },
                     onAddMaterial = { nav.navigate(Routes.LIBRARY_ADD) },
                     onOpenSolution = ::backToCalculator,
                     onSource = { ref -> nav.navigate(Routes.librarySource(ref.sourceId, ref.ordinal)) },
@@ -260,7 +264,17 @@ private fun AppSession(vm: SolutionViewModel) {
                     onEdit = { id, index -> nav.navigate(Routes.libraryEdit(id, index)) },
                     onFiles = { libraryTab(Routes.LIBRARY_FILES) },
                     onSearch = { libraryTab(Routes.search("")) },
+                    onSaved = { nav.navigate(Routes.SAVED_TASKS) },
                     onAddMaterial = { nav.navigate(Routes.LIBRARY_ADD) },
+                    onUse = ::backToCalculator,
+                    onSource = { ref -> nav.navigate(Routes.librarySource(ref.sourceId, ref.ordinal)) },
+                )
+            }
+            composable(Routes.SAVED_TASKS) {
+                com.smartcalc.app.ui.search.SavedTasksScreen(
+                    vm = vm,
+                    onBack = { nav.popBackStack() },
+                    onEdit = { id, index -> nav.navigate(Routes.libraryEdit(id, index)) },
                     onUse = ::backToCalculator,
                     onSource = { ref -> nav.navigate(Routes.librarySource(ref.sourceId, ref.ordinal)) },
                 )
@@ -272,6 +286,7 @@ private fun AppSession(vm: SolutionViewModel) {
                     onSource = { id, ordinal -> nav.navigate(Routes.librarySource(id, ordinal)) },
                     onSearch = { libraryTab(Routes.search("")) },
                     onTasks = { libraryTab(Routes.LIBRARY) },
+                    onSaved = { nav.navigate(Routes.SAVED_TASKS) },
                     onAddMaterial = { nav.navigate(Routes.LIBRARY_ADD) })
             }
             composable(Routes.LIBRARY_ADD) {
@@ -381,22 +396,25 @@ private fun AppSession(vm: SolutionViewModel) {
                 val s = solution
                 if (s != null) {
                     AcknowledgeReading(vm)
-                    val initialScroll = remember(s.id, s.followUps.size, selectedStep) {
+                    val initialScroll = remember(version?.showModel, s.id, s.followUps.size, selectedStep) {
                         vm.session.value.reading.stepScroll[selectedStep] ?: 0
                     }
-                    StepScreen(
-                        solution = s,
-                        index = selectedStep.coerceIn(0, s.latestSteps.size),
-                        onIndexChange = {
-                            selectedStep = it
-                            vm.setReadingTarget(ReadingTarget.STEP, it)
-                        },
-                        onBack = ::closeReading,
-                        initialScroll = initialScroll,
-                        onScrollChange = { index, offset -> vm.saveStepScroll(s.id, s.followUps.size, index, offset) },
-                        // Восстанавливаем исходную запись маршрута; выбранный стрелками шаг хранится отдельно.
-                        onHideToCalculator = { hideReading(Routes.step(entry.arguments?.getInt("index") ?: 0)) },
-                    )
+                    androidx.compose.runtime.key(version?.showModel) {
+                        StepScreen(
+                            version = version!!,
+                            onSelectVersion = vm::selectVersion,
+                            index = selectedStep.coerceIn(0, s.latestSteps.size),
+                            onIndexChange = {
+                                selectedStep = it
+                                vm.setReadingTarget(ReadingTarget.STEP, it)
+                            },
+                            onBack = ::closeReading,
+                            initialScroll = initialScroll,
+                            onScrollChange = { index, offset -> vm.saveStepScroll(s.id, s.followUps.size, index, offset) },
+                            // Восстанавливаем исходную запись маршрута; выбранный стрелками шаг хранится отдельно.
+                            onHideToCalculator = { hideReading(Routes.step(entry.arguments?.getInt("index") ?: 0)) },
+                        )
+                    }
                 } else {
                     // После восстановления процесса решение может ещё отсутствовать в памяти.
                     LaunchedEffect(Unit) { backToCalculator() }

@@ -1,6 +1,8 @@
 package com.smartcalc.app.data.search
 
 import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.template.ExampleDraft
+import com.smartcalc.app.data.template.ImageDraft
 import com.smartcalc.app.data.template.TaskTemplate
 import com.smartcalc.app.data.template.TemplateExample
 import com.smartcalc.app.data.template.TemplateKind
@@ -10,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.io.path.createTempDirectory
 
@@ -117,55 +120,100 @@ class TaskSearchTest {
     }
 
     @Test
-    fun repositoryMmusBaseIsSearchable() {
-        val examples = File("../examples").takeIf { it.exists() } ?: File("examples")
-        val sections = TemplateMarkdown.parse(File(examples, "mmus-laplace.md").readText())
-        assertEquals(listOf("ММУС 1. Преобразование Лапласа"), sections.map { it.name })
-        assertEquals(12, sections.single().examples.size)
+    fun markdownTasksAreSearchableByNumberWordsAndFormula() {
+        val sections = TemplateMarkdown.parse("""
+            # Производные
+            ## Задача 1
+            8.1. Найти производную натурального логарифма $ f(t) = \ln t $.
+            ### Решение
+            1) Область определения — положительные числа.
+            2) Применяем формулу производной логарифма.
+            3) Проверяем, что знаменатель не равен нулю.
+            Ответ: $ \dfrac{1}{t} $
+            ## Задача 2
+            8.2. Найти производную показательной функции $ f(t) = e^{\alpha t} $.
+            ## Задача 3
+            8.3. Найти производную функции $ f(t) = t^2 $.
+            ## Задача 4
+            8.4. Найти производную функции $ f(t) = t $.
+        """.trimIndent())
+        assertEquals("Производные", sections.single().name)
         val entries = TaskSearch.entries(sections, emptyList(), emptyList())
+        fun first(query: String) = TaskSearch.search(entries, query).first().entry
 
-        val step = FoundSolution.of(TaskSearch.search(entries, "1.1").first().entry)
-        assertEquals("${'$'}\\dfrac{1}{s}${'$'}", step.answer)
-        assertEquals(3, step.steps.size)
-
-        val damped = TaskSearch.search(entries, "затухающий синус").first().entry
-        assertTrue(damped.condition.startsWith("1.3 в)"))
-
-        // Условия записаны в LaTeX, а набирают формулу с клавиатуры.
-        assertTrue(TaskSearch.search(entries, "f(t)").size >= 4)
-        assertTrue(TaskSearch.search(entries, "f(t) = t").first().entry.condition.startsWith("1.2 б)"))
-        assertTrue(TaskSearch.search(entries, "e^(alpha t)").first().entry.condition.startsWith("1.2 а)"))
+        val log = first("8.1")
+        assertEquals(log, first("натуральный логарифм"))
+        val solution = FoundSolution.of(log)
+        assertEquals("$ \\dfrac{1}{t} $", solution.answer)
+        assertEquals(3, solution.steps.size)
+        assertEquals(4, TaskSearch.search(entries, "f(t)").size)
+        assertTrue(first("f(t) = t").condition.startsWith("8.4."))
+        assertTrue(first("e^(alpha t)").condition.startsWith("8.2."))
     }
 
     @Test
-    fun repositoryMmusLibraryImportsSevenSections() = runBlocking {
-        val examples = File("../examples").takeIf { it.exists() } ?: File("examples")
-        val root = createTempDirectory("mmus-library").toFile()
+    fun completeRightHandSideOutranksLongerExpression() {
+        val tasks = section("Системы", "x2′=−x1−2x2+u+v" to "", "x2′=−x1−2x2+u" to "")
+        val entries = TaskSearch.entries(listOf(tasks), emptyList(), emptyList())
+        val hits = TaskSearch.search(entries, "-x1-2x2+u")
+        assertEquals("x2′=−x1−2x2+u", hits.first().entry.condition)
+        assertTrue(hits.first().score > hits.last().score)
+    }
+
+    @Test
+    fun discretizationQueriesRankMatchingSystemsAndDistinguishInputSigns() {
+        val systems = TaskTemplate(name = "Дискретизация", examples = (4..10).map { k ->
+            TemplateExample(condition = "Выполните дискретизацию системы x1′=x2; x2′=−x1−${k}x2+u.")
+        })
+        val other = section("Уравнения", "Решение системы x1′=x2; x2′=−x1−4x2−u." to "")
+        val entries = TaskSearch.entries(base + other + systems, emptyList(), emptyList())
+        for (query in listOf("-x1-4x2+u", "−x₁ − 4x₂ + u", "-x_1-4*x_2+u")) {
+            val hits = TaskSearch.search(entries, query)
+            assertEquals(query, systems.examples.first().condition, hits.first().entry.condition)
+            assertTrue(query, hits.none { it.entry.type == other.name })
+        }
+        for (query in listOf("дискритизацию системы", "дискретизацию системы", "дискритизация")) {
+            val hits = TaskSearch.search(entries, query).take(systems.examples.size)
+            assertEquals(query, systems.examples.map { it.condition }, hits.map { it.entry.condition })
+            assertTrue(hits.all { it.matched == query.split(" ") })
+        }
+    }
+
+    @Test
+    fun zipImportPreservesSearchableSectionsAnswersAndImages() = runBlocking {
+        val root = createTempDirectory("library-search").toFile()
         try {
-            val library = TemplateStore(root, TemplateKind.LIBRARY)
-            val result = File(examples, "mmus-library.zip").inputStream().use { library.import(it, "mmus-library.zip") }
-            assertEquals(7, result.added)
+            val source = TemplateStore(File(root, "source"))
+            val photos = (1..3).map { ImageDraft(bytes = byteArrayOf(it.toByte())) }
+            source.save(null, "Геометрия", "", listOf(
+                ExampleDraft("Найдите площадь квадрата со стороной 6.", photos.take(1),
+                    "Возводим сторону в квадрат.", photos, answer = "36"),
+            ))
+            source.save(null, "Функции", "", listOf(
+                ExampleDraft("Найдите значение $ y = \\dfrac{1}{x^{2}+x+1} $ при x = 0.",
+                    emptyList(), "Подставляем ноль.\nОтвет: 1", emptyList()),
+                ExampleDraft("Найдите четвёртую производную $ y^{(4)} $ для $ y = x^4 $.",
+                    emptyList(), "Ответ: 24", emptyList()),
+            ))
+            val archive = ByteArrayOutputStream()
+            source.export(null, archive)
+            val library = TemplateStore(File(root, "library"), TemplateKind.LIBRARY)
+            val result = library.import(archive.toByteArray().inputStream(), "examples.zip")
+            assertEquals(2, result.added)
             val sections = library.items.value
-            assertEquals((1..7).map { "mmus-razdel-$it" }.toSet(), sections.map { it.id }.toSet())
-            assertEquals(120, sections.sumOf { it.examples.size })
-            val photos = sections.flatMap { it.examples }.flatMap { it.conditionImages + it.solutionImages }
-            assertTrue(photos.isNotEmpty() && photos.all { File(it).isFile })
+            assertEquals(source.items.value.map { it.id }.toSet(), sections.map { it.id }.toSet())
 
             val entries = TaskSearch.entries(sections, emptyList(), emptyList())
-            val found = TaskSearch.search(entries, "7.2 последовательно соединённые звенья").first().entry
-            assertTrue(found.condition.startsWith("[Методичка, новое решение] 7.2 ж)"))
-            val solution = FoundSolution.of(found)
-            assertEquals("разомкнутая система неустойчива (два правых корня), замкнутая — неустойчива", solution.answer)
-            assertTrue(solution.steps.last().images.isNotEmpty())
-
-            val exp = TaskSearch.search(entries, "f(t) = 1(t)*e^(αt)").first().entry
-            assertTrue(exp.condition, exp.condition.contains("1.2 а)"))
-            assertTrue(TaskSearch.search(entries, "e").any { it.entry == exp })
-
-            // Задачи, добавленные по тетради практики.
-            assertTrue(TaskSearch.search(entries, "1/(s^2+s+1)").take(2).any { it.entry.condition.startsWith("[Практика] 2.1 в)") })
-            val quartic = FoundSolution.of(TaskSearch.search(entries, "y^(4)").first().entry)
-            assertEquals("${'$'}y(t) = t\\,e^{-t} - \\sin t${'$'}, ${'$'}t \\ge 0${'$'}", quartic.answer)
+            assertEquals(3, entries.size)
+            fun find(query: String) = FoundSolution.of(TaskSearch.search(entries, query).first().entry)
+            val square = find("площадь квадрата")
+            assertEquals("36", square.answer)
+            assertTrue(File(requireNotNull(square.imagePath)).isFile)
+            val images = square.steps.last().images
+            assertEquals(3, images.size)
+            assertTrue(images.all { File(it).isFile })
+            assertEquals("1", find("1/(x^2+x+1)").answer)
+            assertEquals("24", find("y^(4)").answer)
         } finally {
             root.deleteRecursively()
         }

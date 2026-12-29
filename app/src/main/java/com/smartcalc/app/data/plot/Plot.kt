@@ -16,6 +16,8 @@ data class Plot(
     /** Числа для буквенных параметров задачи: {"k": "2", "T": "0.5"}. */
     val params: Map<String, String> = emptyMap(),
     val series: List<PlotSeries> = emptyList(),
+    val annotations: List<AnnotationPoint> = emptyList(),
+    val transfer: Transfer? = null,
 )
 
 @Serializable
@@ -42,4 +44,19 @@ data class PlotSeries(
     val to: String? = null,
     val log: Boolean = false,
     val points: List<List<Double>>? = null,
+    /** false — отдельные точки, без отрезков между ними. */
+    val connect: Boolean? = null,
+)
+
+@Serializable
+data class AnnotationPoint(val x: Double, val y: Double, val label: String = "")
+
+@Serializable
+data class Transfer(
+    val chart: String,
+    val numerator: List<Double> = listOf(1.0),
+    val denominator: List<Double>,
+    val from: Double? = null,
+    val to: Double? = null,
+    val frequencies: List<Double> = emptyList(),
 )
