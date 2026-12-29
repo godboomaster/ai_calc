@@ -69,8 +69,9 @@ internal fun LibraryTaskPreview(
 ) {
     val history by vm.history.collectAsState()
     // Photo fingerprints can read several files. Keep the UI responsive while opening the task.
-    val fingerprint by produceState<String?>(null, example) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ExampleFingerprint.key(example) }
+    var fingerprint by remember(example) { mutableStateOf<String?>(null) }
+    LaunchedEffect(example) {
+        fingerprint = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ExampleFingerprint.key(example) }
     }
     val key = fingerprint ?: run {
         BackHandler(onBack = onBack)
@@ -81,7 +82,7 @@ internal fun LibraryTaskPreview(
         val id = FoundSolution.idOf(key)
         history.firstOrNull { it.id == id }
     }
-    val entry = remember(section.name, example, saved) {
+    val entry = remember(section.name, example, key, saved) {
         SearchEntry(key, FoundSource.BASE, section.name,
             example.condition, example.solution, example.conditionImages, example.solutionImages,
             history = saved, library = example.library, answer = example.answer, originalExample = example)
