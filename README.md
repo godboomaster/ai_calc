@@ -5,6 +5,8 @@
 
 **[Скачать APK](https://github.com/godboomaster/ai_calc/releases/latest/download/Calculator.apk)**
 
+В версии 1.8.0 изменилась подпись APK. [Как перейти с 1.7.0 и сохранить нужные данные](docs/guide.md#готовый-apk)
+
 | [Обзор за минуту](docs/demo/overview.mp4) | [Графики и схемы · 24 с](docs/demo/graphs.mp4) |
 | :---: | :---: |
 | [![Диалог с ИИ и решение по образцу в SmartCalc](docs/demo/overview.webp)](docs/demo/overview.mp4) | [![Пометки на графике и замена напряжения на схеме](docs/demo/graphs.webp)](docs/demo/graphs.mp4) |
