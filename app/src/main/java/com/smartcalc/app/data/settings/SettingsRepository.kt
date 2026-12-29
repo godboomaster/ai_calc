@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.smartcalc.app.data.api.displayName
+import com.smartcalc.app.data.api.isMimoConnection
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
@@ -34,7 +35,7 @@ data class ApiConnection(
     val model: String = ApiSettings.DEFAULT_MODEL,
     val apiFormat: ApiFormat = ApiFormat.AUTO,
     val supportsImages: Boolean = false,
-    val thinkingEnabled: Boolean = true,
+    val thinkingEnabled: Boolean = !isMimoConnection(baseUrl, model),
 )
 
 /** Always at least one connection; [active] falls back to the first if the saved ID is gone. */
@@ -52,7 +53,7 @@ data class ApiSettings(
     val libraryToolsEnabled: Boolean = false,
     /** Перед отправкой подобрать похожие задачи библиотеки и дать отметить подходящие. */
     val similarTasksEnabled: Boolean = true,
-    val thinkingEnabled: Boolean = true,
+    val thinkingEnabled: Boolean = !isMimoConnection(baseUrl, model),
     val apiFormat: ApiFormat = ApiFormat.AUTO,
     val connectionName: String = "",
 ) {
@@ -216,6 +217,6 @@ class SettingsRepository(private val store: DataStore<Preferences>) {
         model = p[Keys.MODEL] ?: ApiSettings.DEFAULT_MODEL,
         apiFormat = ApiFormat.entries.firstOrNull { it.name == p[Keys.REASONING_FORMAT] } ?: ApiFormat.AUTO,
         supportsImages = p[Keys.SUPPORTS_IMAGES] ?: false,
-        thinkingEnabled = p[Keys.THINKING] ?: true,
+        thinkingEnabled = p[Keys.THINKING] ?: !isMimoConnection(p[Keys.BASE_URL].orEmpty(), p[Keys.MODEL].orEmpty()),
     )
 }

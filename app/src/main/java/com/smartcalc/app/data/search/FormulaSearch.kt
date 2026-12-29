@@ -53,6 +53,7 @@ internal object FormulaSearch {
         """\\(?:math[a-z]+|text[a-z]*|operatorname|boxed|hat|widehat|bar|overline|underline|vec|dot|ddot|tilde|widetilde)\{([^{}]*)\}""",
     )
     private val command = Regex("""\\([a-zA-Z]+)""")
+    private val subscript = Regex("[₀-₉]")
     private val superscript = Regex("[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ]+")
     private const val SUPERSCRIPTS = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ"
     private const val PLAIN_SCRIPTS = "0123456789+-n"
@@ -85,6 +86,7 @@ internal object FormulaSearch {
      */
     fun plain(text: String): String {
         var s = superscript.replace(text) { m -> "^(" + m.value.map { PLAIN_SCRIPTS[SUPERSCRIPTS.indexOf(it)] }.joinToString("") + ")" }
+            .replace(subscript) { (it.value[0] - '₀').toString() }
             .replace(environment, " ").replace("\\\\", "\n").replace('&', ' ').replace(spacing, " ")
         // Nested groups are unwrapped from the inside out: \dfrac{1}{s^{2}} needs s^{2} first.
         // Every pass removes a pair of braces, so the loop ends.
@@ -151,7 +153,11 @@ internal object FormulaSearch {
         formulas.any { f -> (0..f.size - fragment.size).any { startsAt(f, it, fragment) } }
 
     fun isWhole(formulas: List<List<String>>, fragment: List<String>) =
-        formulas.any { it.size == fragment.size && startsAt(it, 0, fragment) }
+        formulas.any { formula ->
+            // A complete right-hand side ranks above the same prefix followed by more terms.
+            val start = formula.size - fragment.size
+            (start == 0 || (start > 0 && formula[start - 1] == "=")) && startsAt(formula, start, fragment)
+        }
 
     private val twins = mapOf(
         'а' to 'a', 'е' to 'e', 'о' to 'o', 'р' to 'p', 'с' to 'c', 'у' to 'y', 'х' to 'x', 'к' to 'k',

@@ -10,7 +10,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.smartcalc.app.data.search.FoundSolution
+import com.smartcalc.app.data.template.TemplateExample
 import androidx.compose.ui.unit.dp
 import com.smartcalc.app.SolutionViewModel
 import com.smartcalc.app.data.library.source.SourceSegmentRef
@@ -36,12 +39,7 @@ internal fun LibrarySectionScreen(
     val listState = rememberLazyListState()
     val example = selectedIndex?.let { section.examples.getOrNull(it) }
     if (example != null) {
-        val entry = remember(section, example) {
-            SearchEntry(ExampleFingerprint.key(example), FoundSource.BASE, section.name,
-                example.condition, example.solution, example.conditionImages, example.solutionImages,
-                library = example.library, answer = example.answer)
-        }
-        TaskPreviewScreen(vm, entry, onBack = { selectedIndex = null }, onUse = onUse,
+        LibraryTaskPreview(vm, section, example, onBack = { selectedIndex = null }, onUse = onUse,
             onSource = onSource, onEdit = { onEdit(selectedIndex) })
         return
     }
@@ -56,17 +54,57 @@ internal fun LibrarySectionScreen(
         LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (section.examples.isEmpty()) item { Text("В разделе пока нет задач. Добавьте их через «Изменить».") }
             itemsIndexed(section.examples) { index, task ->
-                Card(onClick = { selectedIndex = index }, modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Задача ${index + 1}", style = MaterialTheme.typography.labelLarge)
-                        MathText(task.condition.ifBlank { "Условие на фото" }, maxLines = 3)
-                        if (task.answer.isNotBlank()) MathText("Ответ: ${task.answer}", maxLines = 2)
-                        task.library?.let { metadata ->
-                            Text(metadata.verification.label + if (!metadata.enabled) " · вне поиска" else "",
-                                style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                LibraryTaskCard(task, "Задача ${index + 1}", onClick = { selectedIndex = index }) {
+                    task.library?.let { TaskStar(vm, it.id) }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun LibraryTaskPreview(
+    vm: SolutionViewModel, section: TaskTemplate, example: TemplateExample,
+    onBack: () -> Unit, onUse: () -> Unit, onSource: (SourceSegmentRef) -> Unit, onEdit: () -> Unit,
+) {
+    val history by vm.history.collectAsState()
+    // Photo fingerprints can read several files. Keep the UI responsive while opening the task.
+    val fingerprint by produceState<String?>(null, example) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ExampleFingerprint.key(example) }
+    }
+    val key = fingerprint ?: run {
+        BackHandler(onBack = onBack)
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        return
+    }
+    val saved = remember(history, key) {
+        val id = FoundSolution.idOf(key)
+        history.firstOrNull { it.id == id }
+    }
+    val entry = remember(section.name, example, saved) {
+        SearchEntry(key, FoundSource.BASE, section.name,
+            example.condition, example.solution, example.conditionImages, example.solutionImages,
+            history = saved, library = example.library, answer = example.answer, originalExample = example)
+    }
+    TaskPreviewScreen(vm, entry, onBack, onUse, onSource, onEdit)
+}
+
+@Composable
+internal fun LibraryTaskCard(
+    task: TemplateExample, title: String, onClick: () -> Unit, action: @Composable () -> Unit,
+) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(start = 16.dp, end = 12.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                action()
+            }
+            MathText(task.condition.ifBlank { "Условие на фото" }, maxLines = 3)
+            if (task.answer.isNotBlank()) MathText("Ответ: ${task.answer}", maxLines = 2)
+            task.library?.let { metadata ->
+                Text(metadata.verification.label + if (!metadata.enabled) " · вне поиска" else "",
+                    style = MaterialTheme.typography.bodySmall)
             }
         }
     }

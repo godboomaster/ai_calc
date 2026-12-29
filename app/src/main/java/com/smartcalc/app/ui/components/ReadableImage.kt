@@ -17,14 +17,33 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import java.io.File
+import com.smartcalc.app.ui.plot.InkButton
+import com.smartcalc.app.ui.plot.InkLayer
+import com.smartcalc.app.ui.plot.rememberInk
 
 @Composable
 internal fun ReadableImage(path: String, description: String, modifier: Modifier = Modifier) {
     var expanded by remember(path) { mutableStateOf(false) }
+    val ink = rememberInk("image:$path", "overlay")
+    var ratio by remember(path) { mutableFloatStateOf(0f) }
+    @Composable fun picture(modifier: Modifier, edit: Boolean = false) {
+        Box(modifier) {
+            AsyncImage(File(path), description, contentScale = ContentScale.FillWidth,
+                onSuccess = {
+                    val size = it.painter.intrinsicSize
+                    if (size.width > 0 && size.height > 0) ratio = size.width / size.height
+                },
+                modifier = if (ratio > 0) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            if (ratio > 0) InkLayer(ink, edit)
+        }
+    }
     Column(modifier) {
-        AsyncImage(File(path), description, contentScale = ContentScale.FillWidth,
-            modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Увеличить изображение") { expanded = true })
-        TextButton(onClick = { expanded = true }) { Text("Увеличить") }
+        picture(Modifier.fillMaxWidth().then(if (ratio > 0) Modifier.aspectRatio(ratio) else Modifier)
+            .clickable(onClickLabel = "Увеличить изображение") { expanded = true })
+        Row {
+            TextButton(onClick = { expanded = true }) { Text("Увеличить") }
+            if (ratio > 0) InkButton(ink) { picture(Modifier.aspectRatio(ratio), edit = true) }
+        }
     }
     if (expanded) ReadingDialog(description, onBack = { expanded = false }) {
         var scale by remember { mutableFloatStateOf(1f) }
@@ -39,10 +58,9 @@ internal fun ReadableImage(path: String, description: String, modifier: Modifier
         val transform = rememberTransformableState { zoom, pan, _ -> resize(scale * zoom, pan) }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { size = it }
             .transformable(transform), contentAlignment = Alignment.Center) {
-            AsyncImage(File(path), description, contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
-                })
+            if (ratio > 0) picture(Modifier.aspectRatio(ratio).graphicsLayer {
+                scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+            })
         }
         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically) {

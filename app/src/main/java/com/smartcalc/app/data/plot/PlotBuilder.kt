@@ -16,7 +16,8 @@ import kotlin.math.roundToInt
 data class PlotPoint(val x: Double, val y: Double)
 
 /** Кривая на графике: непрерывные куски (разрывы — где функция не определена) и маркеры для таблиц. */
-class PlotCurve(val label: String?, val segments: List<List<PlotPoint>>, val markers: Boolean)
+class PlotCurve(val label: String?, val segments: List<List<PlotPoint>>, val markers: Boolean, val discrete: Boolean = false,
+    val function: ((Double) -> Double)? = null)
 
 class AxisRange(val min: Double, val max: Double, val log: Boolean) {
 
@@ -33,7 +34,7 @@ class AxisRange(val min: Double, val max: Double, val log: Boolean) {
         val step = step
         val first = ceil(min / step - 1e-9) * step
         return generateSequence(first) { it + step }
-            .takeWhile { it <= max + step * 1e-9 }
+            .take(30).takeWhile { it <= max + step * 1e-9 }
             .map { if (abs(it) < step * 1e-9) 0.0 else it }
             .toList()
     }
@@ -76,11 +77,13 @@ class PlotModel(
     val curves: List<PlotCurve>,
     /** Сколько кривых не удалось построить (ошибка в формуле от модели). */
     val failed: Int,
+    val marks: List<PlotMark>,
+    val directional: Boolean,
 )
 
 object PlotBuilder {
 
-    private const val FUNCTION_SAMPLES = 400
+    private const val FUNCTION_SAMPLES = 801
     private const val PARAMETRIC_SAMPLES = 300
 
     /** Параметрическая кривая дробится, пока соседние точки дальше этой доли размера графика. */
@@ -96,25 +99,50 @@ object PlotBuilder {
      * параметрические кривые не искажались.
      */
     fun build(plot: Plot, aspect: Double = 1.45): PlotModel? {
+        return try {
+            buildChecked(plot.transfer?.let { TransferResponse.expand(plot, it) } ?: plot, aspect)
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    private fun buildChecked(plot: Plot, aspect: Double): PlotModel? {
+        require(plot.series.size in 1..12 && plot.annotations.size <= 64)
         val params = evaluateParams(plot.params)
         fun bound(s: String?): Double? = s?.let { constant(it, params) }?.takeIf { it.isFinite() }
 
         val xVar = plot.x.variable?.trim().takeUnless { it.isNullOrEmpty() } ?: "x"
         val xLog = plot.x.log
         // Область кривых y(x): заданные границы оси или разумные по умолчанию.
-        var domainFrom = bound(plot.x.from) ?: if (xLog) 0.01 else -10.0
+        val domainFrom = bound(plot.x.from) ?: if (xLog) 0.01 else -10.0
         val domainTo = bound(plot.x.to) ?: if (xLog) 100.0 else 10.0
-        if (xLog && domainFrom <= 0) domainFrom = domainTo / 1e4
 
-        var failed = 0
+        require(params.size == plot.params.size)
+        fun validBounds(from: String?, to: String?, log: Boolean) {
+            val a = from?.let { requireNotNull(bound(it)) }
+            val b = to?.let { requireNotNull(bound(it)) }
+            require(a == null || b == null || a < b)
+            require(!log || (a ?: 1.0) > 0 && (b ?: 1.0) > 0)
+        }
+        validBounds(plot.x.from, plot.x.to, xLog)
+        validBounds(plot.y.from, plot.y.to, plot.y.log)
+        val annotations = plot.annotations.toMutableList()
         val raw = plot.series.mapNotNull { s ->
             try {
+                validBounds(s.from, s.to, s.log)
                 when {
-                    s.points != null -> PlotCurve(
-                        s.label,
-                        listOf(s.points.filter { it.size >= 2 }.map { PlotPoint(it[0], it[1]) }),
-                        markers = true,
-                    )
+                    s.points != null -> {
+                        require(s.points.size <= 5000)
+                        val discrete = plot.transfer == null && (s.connect == false || (s.connect == null &&
+                            Regex("корн|полюс|нули и|roots|poles|scatter|диаграмма рассеяния").containsMatchIn(
+                                (plot.title.orEmpty() + " " + s.label.orEmpty()).lowercase())))
+                        val parts = split(s.points.map {
+                            require(it.size == 2)
+                            PlotPoint(it[0], it[1])
+                        }, xLog, plot.y.log)
+                        val segments = if (discrete) parts.flatten().map { listOf(it) } else parts
+                        PlotCurve(s.label, segments, markers = plot.transfer == null, discrete = discrete)
+                    }
 
                     s.x != null && s.y != null -> {
                         val v = s.variable?.trim().takeUnless { it.isNullOrEmpty() } ?: "t"
@@ -135,44 +163,151 @@ object PlotBuilder {
                     s.y != null -> {
                         val v = s.variable?.trim().takeUnless { it.isNullOrEmpty() } ?: xVar
                         val fy = FormulaParser.compile(s.y, params.keys + v)
-                        val samples = sampleRange(domainFrom, domainTo, FUNCTION_SAMPLES, xLog).map { x ->
-                            PlotPoint(x, fy.eval(params + (v to x)))
+                        val left = bound(s.from) ?: domainFrom
+                        val right = bound(s.to) ?: domainTo
+                        require(left < right && (!xLog || left > 0))
+                        val xs = sampleRange(left, right, FUNCTION_SAMPLES, xLog)
+                        // Для временного отклика с одной экспонентой отметим t = T.
+                        if (v == "t" && "exp(" in s.y && !xLog) {
+                            val rate = decayRate(s.y)
+                            if (rate != null && 1/rate in left..right) {
+                                val time = 1/rate
+                                val value = fy.eval(params + (v to time))
+                                if (value.isFinite()) annotations += AnnotationPoint(time, value, "t = T")
+                            }
                         }
-                        PlotCurve(s.label, split(samples, xLog, plot.y.log), markers = false)
+                        val extra = annotations.map { it.x } + 0.0
+                        val grid = (xs + extra.filter { it in left..right }).distinct().sorted()
+                        val function = { x: Double -> fy.eval(params + (v to x)) }
+                        val samples = refineFunction(grid, function)
+                        PlotCurve(s.label, split(samples, xLog, plot.y.log), markers = false, function = function)
                     }
 
                     else -> null
                 }
             } catch (e: FormulaParser.ParseException) {
-                failed++
                 null
             }
         }.filter { c -> c.segments.any { it.isNotEmpty() } }
         if (raw.isEmpty()) return null
 
-        val points = raw.flatMap { c -> c.segments.flatten() }
+        val failed = plot.series.size - raw.size
+        val points = raw.flatMap { it.segments.flatten() } + plot.annotations.map { PlotPoint(it.x, it.y) }
         val hasFunctions = plot.series.any { it.points == null && it.x == null && it.y != null }
         var x = range(
             points.map { it.x }, bound(plot.x.from), bound(plot.x.to), xLog,
             robust = false, pad = !hasFunctions,
         )
-        var y = range(points.map { it.y }, bound(plot.y.from), bound(plot.y.to), plot.y.log, robust = true, pad = true)
-        val parametricOnly = plot.series.all { it.x != null && it.y != null }
+        var y = range(points.map { it.y }, bound(plot.y.from), bound(plot.y.to), plot.y.log, robust = plot.transfer == null && plot.annotations.isEmpty() && raw.none { it.markers }, pad = true)
+        val parametricOnly = plot.transfer?.chart in setOf("polar", "nyquist", "mikhailov") || plot.series.all { it.x != null && it.y != null }
+        if (parametricOnly && !xLog && !plot.y.log) {
+            // Полный вид сохраняет и границы, заданные моделью, и фактические концы траектории.
+            val ends = raw.flatMap { listOf(it.segments.first().first(), it.segments.last().last()) }
+            fun include(axis: AxisRange, values: List<Double>): AxisRange {
+                val lo = min(axis.min, values.min())
+                val hi = max(axis.max, values.max())
+                val margin = (hi-lo)*0.04
+                return AxisRange(if (lo < axis.min) lo-margin else lo, if (hi > axis.max) hi+margin else hi, false)
+            }
+            x = include(x, ends.map { it.x })
+            y = include(y, ends.map { it.y })
+        }
         if (parametricOnly && !xLog && !plot.y.log && plot.x.from == null && plot.y.from == null) {
             equalScale(x, y, aspect)?.let { (ex, ey) ->
                 x = ex
                 y = ey
             }
         }
-        val curves = raw.map { c ->
-            if (c.markers) c else PlotCurve(c.label, c.segments.flatMap { splitAsymptotes(it, y) }, false)
+        for (axis in listOf(x, y)) {
+            require(axis.min.isFinite() && axis.max.isFinite() && axis.max > axis.min &&
+                (axis.max - axis.min).isFinite() && (!axis.log || axis.min > 0))
         }
+        val curves = raw.map { c ->
+            if (c.markers) c else PlotCurve(c.label, c.segments.flatMap { splitAsymptotes(it, y) }, false, function = c.function)
+        }
+        val marks = PlotMarks.find(curves, x, y, annotations)
         return PlotModel(
             plot.title?.takeIf { it.isNotBlank() },
             plot.x.label?.takeIf { it.isNotBlank() },
             plot.y.label?.takeIf { it.isNotBlank() },
-            x, y, curves, failed,
+            x, y, curves, failed, marks, parametricOnly,
         )
+    }
+
+    private fun decayRate(formula: String): Double? {
+        val text = formula.replace(" ", "")
+        val args = Regex("""exp\(([^()]*)\)""").findAll(text).singleOrNull()?.groupValues?.get(1) ?: return null
+        val rate = when {
+            args.startsWith("-t/") -> args.drop(3).toDoubleOrNull()?.let { 1/it }
+            args.startsWith("-") && args.endsWith("*t") -> args.drop(1).dropLast(2).toDoubleOrNull()
+            else -> null
+        }
+        return rate?.takeIf { it > 0 && it.isFinite() }
+    }
+
+    /** Уточняем экстремумы между узлами сетки и отличаем смену знака у полюса от корня. */
+    private fun refineFunction(grid: List<Double>, f: (Double) -> Double): List<PlotPoint> {
+        val samples = grid.map { PlotPoint(it, f(it)) }
+        val extra = mutableListOf<PlotPoint>()
+        // The midpoint of adjacent doubles can round to the right endpoint. Place the break
+        // after the left value (stable sort), otherwise the last sample creates a false edge.
+        fun gap(left: Double, right: Double) {
+            extra += PlotPoint(left, f(left))
+            extra += PlotPoint(left, Double.NaN)
+            extra += PlotPoint(right, f(right))
+        }
+        for (i in 1..samples.lastIndex) {
+            if (extra.size >= 64) break
+            val a = samples[i-1]
+            val b = samples[i]
+            if (!a.y.isFinite() || !b.y.isFinite()) continue
+            // На границе нулевого участка (например, max(sin(t),0))
+            // первый нулевой узел сетки может отстоять от границы на целый шаг.
+            if ((a.y == 0.0) != (b.y == 0.0) &&
+                (samples.getOrNull(i-2)?.y == 0.0 && a.y == 0.0 ||
+                    samples.getOrNull(i+1)?.y == 0.0 && b.y == 0.0)) {
+                var zero = if (a.y == 0.0) a.x else b.x
+                var other = if (a.y == 0.0) b.x else a.x
+                repeat(42) {
+                    val mid = zero + (other-zero)/2
+                    if (f(mid) == 0.0) zero = mid else other = mid
+                }
+                val scale = max(abs(a.y),abs(b.y))
+                if (abs(f(other)) > scale * 1e-6) {
+                    gap(min(zero,other),max(zero,other))
+                } else extra += PlotPoint(zero, 0.0)
+            }
+            if (a.y * b.y < 0) {
+                var l = a.x
+                var r = b.x
+                repeat(44) {
+                    val m = (l+r)/2
+                    if ((f(m) > 0) == (a.y > 0)) l = m else r = m
+                }
+                val root = (l+r)/2
+                val residual = abs(f(root))
+                val scale = max(abs(a.y), abs(b.y))
+                if (residual < scale * 1e-7) extra += PlotPoint(root,0.0)
+                else gap(l,r)
+            }
+            val c = samples.getOrNull(i+1) ?: continue
+            if (!c.y.isFinite() || (b.y-a.y)*(c.y-b.y) >= 0) continue
+            val minimum = b.y < a.y
+            var l = a.x
+            var r = c.x
+            repeat(44) {
+                val u = l+(r-l)/3
+                val v = r-(r-l)/3
+                if ((f(u) < f(v)) == minimum) r = v else l = u
+            }
+            val x = (l+r)/2
+            val y = f(x)
+            if (if (minimum) y < b.y else y > b.y) {
+                val nearZero = abs(y) < max(abs(a.y), abs(c.y))*1e-10
+                extra += PlotPoint(x, if (nearZero) 0.0 else y)
+            }
+        }
+        return if (extra.isEmpty()) samples else (samples + extra).sortedBy { it.x }
     }
 
     /**
@@ -180,7 +315,39 @@ object PlotBuilder {
      * Такие промежутки делим пополам, пока соседние точки не окажутся близко.
      */
     private fun refine(params: List<Double>, point: (Double) -> PlotPoint): List<PlotPoint> {
-        val coarse = params.map { it to point(it) }
+        val initial = params.map { it to point(it) }
+        // На длинном годографе равномерная сетка даёт заметную ошибку вблизи вершины.
+        // Уточняем параметр экстремумов и пересечений до перевода в координаты экрана.
+        val extra = mutableListOf<Double>()
+        for (i in 1 until initial.size) {
+            if (extra.size >= 48) break
+            val (a, p) = initial[i-1]
+            val (b, q) = initial[i]
+            for (axis in listOf(PlotPoint::x, PlotPoint::y)) {
+                if (axis(p)*axis(q) >= 0 || !axis(p).isFinite() || !axis(q).isFinite()) continue
+                var l = a
+                var r = b
+                repeat(40) {
+                    val m = (l+r)/2
+                    if ((axis(point(m)) > 0) == (axis(p) > 0)) l = m else r = m
+                }
+                extra += (l+r)/2
+            }
+            val next = initial.getOrNull(i+1) ?: continue
+            for (axis in listOf(PlotPoint::x, PlotPoint::y)) {
+                if ((axis(q)-axis(p))*(axis(next.second)-axis(q)) >= 0 || !axis(q).isFinite()) continue
+                val minimum = axis(q) < axis(p)
+                var l = a
+                var r = next.first
+                repeat(40) {
+                    val u = l+(r-l)/3
+                    val v = r-(r-l)/3
+                    if ((axis(point(u)) < axis(point(v))) == minimum) r = v else l = u
+                }
+                extra += (l+r)/2
+            }
+        }
+        val coarse = (initial + extra.distinct().map { it to point(it) }).sortedBy { it.first }
         val finite = coarse.map { it.second }.filter { it.x.isFinite() && it.y.isFinite() }
         if (finite.size < 2) return coarse.map { it.second }
         val spanX = (finite.maxOf { it.x } - finite.minOf { it.x }).takeIf { it > 0 } ?: 1.0
@@ -191,6 +358,7 @@ object PlotBuilder {
 
         val result = mutableListOf(coarse.first().second)
         fun between(t1: Double, p1: PlotPoint, t2: Double, p2: PlotPoint, depth: Int) {
+            require(result.size < 12000)
             if (depth < MAX_REFINE_DEPTH && far(p1, p2)) {
                 val tm = (t1 + t2) / 2
                 val pm = point(tm)
@@ -221,7 +389,7 @@ object PlotBuilder {
     }
 
     /** Параметры считаются по порядку и могут ссылаться на предыдущие: {"w0": "2*pi", "T": "1/w0"}. */
-    private fun evaluateParams(raw: Map<String, String>): Map<String, Double> {
+    internal fun evaluateParams(raw: Map<String, String>): Map<String, Double> {
         val params = mutableMapOf<String, Double>()
         for ((name, value) in raw) {
             constant(value, params)?.takeIf { it.isFinite() }?.let { params[name.trim()] = it }
@@ -238,7 +406,7 @@ object PlotBuilder {
     private fun sampleRange(from: Double, to: Double, count: Int, log: Boolean): List<Double> =
         (0 until count).map { i ->
             val f = i.toDouble() / (count - 1)
-            if (log) 10.0.pow(log10(from) + f * (log10(to) - log10(from))) else from + f * (to - from)
+            if (i == 0) from else if (i == count - 1) to else if (log) 10.0.pow(log10(from) + f * (log10(to) - log10(from))) else from + f * (to - from)
         }
 
     /** Куски между точками, где функция не определена (или не помещается на логарифмическую ось). */

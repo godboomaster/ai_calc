@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.smartcalc.app.SolutionViewModel
 import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.history.answerPreview
 import com.smartcalc.app.ui.components.QuickHideButton
 import com.smartcalc.app.ui.math.MathText
 import java.io.File
@@ -171,7 +172,7 @@ private fun HistoryEntry(
                 )
             }
             MathText(
-                "= ${solution.latestAnswer}",
+                solution.answerPreview,
                 fontSize = 24.sp,
                 textAlign = TextAlign.End,
                 maxLines = 2,

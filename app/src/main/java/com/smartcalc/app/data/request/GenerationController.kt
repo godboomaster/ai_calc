@@ -5,7 +5,9 @@ import android.net.Uri
 import com.smartcalc.app.GenerationService
 import com.smartcalc.app.data.DocumentException
 import com.smartcalc.app.data.DocumentReader
+import com.smartcalc.app.data.DiagramLabel
 import com.smartcalc.app.data.ImageUtils
+import com.smartcalc.app.data.renderDiagram
 import com.smartcalc.app.data.api.ApiException
 import com.smartcalc.app.data.api.ApiConfigurationException
 import com.smartcalc.app.data.api.LibraryAgentException
@@ -13,18 +15,21 @@ import com.smartcalc.app.data.library.agent.LibraryCatalog
 import com.smartcalc.app.data.library.agent.LibrarySearchIndex
 import com.smartcalc.app.data.library.agent.LibraryAgentReport
 import com.smartcalc.app.data.api.OpenAiClient
+import com.smartcalc.app.data.api.SolutionPayload
 import com.smartcalc.app.data.api.TemplatePrompt
 import com.smartcalc.app.data.format.FormatStore
 import com.smartcalc.app.data.format.SolutionFormat
 import com.smartcalc.app.data.history.FollowUp
 import com.smartcalc.app.data.history.HistoryStore
 import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.history.SolutionVersion
 import com.smartcalc.app.data.history.SolutionStep
 import com.smartcalc.app.data.search.SimilarTasks
 import com.smartcalc.app.data.session.SessionStore
 import com.smartcalc.app.data.session.SolutionSession
 import com.smartcalc.app.data.settings.ApiSettings
 import com.smartcalc.app.data.template.TaskTemplate
+import com.smartcalc.app.data.template.TemplateExample
 import com.smartcalc.app.data.template.TemplateStore
 import java.io.File
 import java.net.ConnectException
@@ -72,7 +77,6 @@ class GenerationController internal constructor(
                 images = document.images.map(::encode))
         }, sessionActions)
 
-    private val client = OpenAiClient()
     private val libraryIndex = LibrarySearchIndex()
     private val files = RequestFiles(File(requestDirectory, "request"))
     private val journal = RequestJournal(File(requestDirectory, "request.json"))
@@ -123,8 +127,31 @@ class GenerationController internal constructor(
     fun solve(input: TaskInput, template: TaskTemplate?, config: ApiSettings?, prepared: PreparedRequest? = null) =
         submit(config, caption(input), (input as? TaskInput.Text)?.problem, template = template) { prepared ?: load(input) }
 
-    fun followUp(question: String, base: Solution, template: TaskTemplate?, config: ApiSettings?) =
-        submit(config, question, question, base, template) { PreparedRequest(text = question, base = base) }
+    fun solveVariant(problem: String, original: TemplateExample, includeReferenceImages: Boolean,
+        labels: List<DiagramLabel>, config: ApiSettings?) {
+        val template = SimilarTasks.variantTemplate(original, includeReferenceImages)
+        val text = problem.trim().ifEmpty { "Реши задачу по изменённой схеме." }
+        submit(config, text, text, template = template) {
+            val edits = labels.groupBy { it.path }
+            val images = if (edits.isEmpty()) emptyList() else {
+                val paths = (original.conditionImages + original.solutionImages.filter { it in edits }).distinct()
+                paths.map { path ->
+                    val bitmap = renderDiagram(path, edits[path].orEmpty())
+                    try { encode(ImageUtils.compressBitmap(bitmap)) } finally { bitmap.recycle() }
+                }
+            }
+            val task = if (images.isEmpty()) text else "$text\nИспользуй обозначения на приложенных схемах этого варианта."
+            PreparedRequest(text = task, images = images)
+        }
+    }
+
+    fun followUp(question: String, base: Solution, template: TaskTemplate?, config: ApiSettings?) {
+        val reading = sessionActions.state.value.reading
+        val model = reading.solutionId == base.id && reading.showModel == true
+        submit(config, question, question, base, template) {
+            PreparedRequest(text = question, base = base, useModelSteps = model)
+        }
+    }
 
     internal fun submit(
         config: ApiSettings?,
@@ -138,7 +165,8 @@ class GenerationController internal constructor(
         // Credentials remain only in this attempt's closure, never in input/checkpoint/journal.
         val format = currentFormat()
         val record = RequestRecord(UUID.randomUUID().toString(), RequestStatus.PREPARING, caption,
-            retryText = retry, followUp = base != null, baseSolutionId = base?.id)
+            retryText = retry, followUp = base != null, baseSolutionId = base?.id,
+            requiresChosenExamples = template?.id == SimilarTasks.TEMPLATE_ID)
         runner.start(record, startService) {
             val attemptSettings = requireAttemptSettings(config)
             val input = withContext(Dispatchers.IO) {
@@ -150,7 +178,7 @@ class GenerationController internal constructor(
                 )
             }
             files.saveInput(record.id, input)
-            execute(record.id, input, attemptSettings)
+            execute(record, input, attemptSettings)
         }
     }
 
@@ -170,7 +198,11 @@ class GenerationController internal constructor(
                 return@start checkpoint
             }
             val attemptSettings = requireAttemptSettings(config)
-            val input = files.readInput(previous.id) ?: previous.retryText?.let { text ->
+            val savedInput = files.readInput(previous.id)
+            if (savedInput == null && previous.requiresChosenExamples) {
+                throw DocumentException("Не удалось сохранить выбранный пример. Выберите его заново.")
+            }
+            val input = savedInput ?: previous.retryText?.let { text ->
                 val base = previous.baseSolutionId?.let { id -> history.items.value.firstOrNull { it.id == id } }
                 if (previous.followUp && base == null) throw DocumentException("Исходное решение удалено. Создайте новую задачу.")
                 PreparedRequest(text = text, base = base)
@@ -179,11 +211,22 @@ class GenerationController internal constructor(
                 throw DocumentException("Исходное решение удалено. Создайте новую задачу.")
             }
             files.saveInput(record.id, input)
-            execute(record.id, input, attemptSettings)
+            execute(record, input, attemptSettings)
         }
     }
 
-    private suspend fun execute(id: String, input: PreparedRequest, config: ApiSettings): Solution {
+    private suspend fun execute(record: RequestRecord, input: PreparedRequest, config: ApiSettings): Solution {
+        val id = record.id
+        fun SolutionPayload.toSolution() = Solution(id = id, problem = problem, answer = answer,
+            steps = steps.map { SolutionStep(it.title, it.content, it.plot, it.svg) },
+            format = input.formatSummary, template = input.template?.name, templateId = input.templateId,
+            agentReport = agentReport, parallelAnswers = parallelAnswers)
+        val client = OpenAiClient(onCalculated = { calculated ->
+            // Keep one history ID across both results, even if the user cancels while MiMo is working.
+            val preview = calculated.toSolution()
+            history.update(preview)
+            runner.showPreview(record, preview)
+        }, onStage = { runner.report(record, it) })
         val base = input.base
         // Примеры уже выбраны пользователем: агенту искать их ещё раз незачем.
         val tools = if (input.templateId == SimilarTasks.TEMPLATE_ID) null else withContext(Dispatchers.IO) {
@@ -191,15 +234,15 @@ class GenerationController internal constructor(
         }
         files.saveAgentReport(id, LibraryAgentReport())
         val progress: suspend (LibraryAgentReport) -> Unit = { files.saveAgentReport(id, it) }
-        val payload = if (base != null) client.followUp(config, base, input.text.orEmpty(), input.template, tools, progress)
+        val payload = if (base != null) client.followUp(config, SolutionVersion(base, input.useModelSteps).solution, input.text.orEmpty(), input.template, tools, progress)
         else client.solve(config, input.images, input.text, input.formatText, input.formatSample, input.template, tools, progress)
-        val steps = payload.steps.map { SolutionStep(it.title, it.content, it.plot, it.svg) }
+        runner.report(record, "Сохраняю решение")
         return if (base != null) {
+            val steps = payload.steps.map { SolutionStep(it.title, it.content, it.plot, it.svg) }
             if (history.items.value.none { it.id == base.id }) throw DocumentException("Исходное решение удалено.")
             base.copy(followUps = base.followUps + FollowUp(input.text.orEmpty(), payload.answer, steps,
                 template = input.template?.name, agentReport = payload.agentReport), templateId = input.templateId ?: base.templateId)
-        } else Solution(id = id, problem = payload.problem, answer = payload.answer, steps = steps,
-            format = input.formatSummary, template = input.template?.name, templateId = input.templateId, agentReport = payload.agentReport)
+        } else payload.toSolution()
     }
 
     private suspend fun publishResult(id: String, solution: Solution): String {
@@ -221,11 +264,17 @@ class GenerationController internal constructor(
     }
 }
 
-private suspend fun templatePrompt(templates: TemplateStore, template: TaskTemplate): TemplatePrompt {
-    suspend fun load(paths: List<String>) = paths.mapNotNull { templates.readImage(it)?.let(::encode) }
+internal suspend fun templatePrompt(templates: TemplateStore, template: TaskTemplate): TemplatePrompt {
+    suspend fun load(paths: List<String>) = paths.mapNotNull { path ->
+        val bytes = templates.readImage(path)
+        if (bytes == null && template.id == SimilarTasks.TEMPLATE_ID) {
+            throw DocumentException("Не удалось прочитать изображение выбранного примера.")
+        }
+        bytes?.let(::encode)
+    }
     return TemplatePrompt(template.name, template.requirements, template.examples.map {
         TemplatePrompt.Example(it.condition, load(it.conditionImages), exampleSolutionText(it), load(it.solutionImages))
-    })
+    }, isVariant = template.isVariant)
 }
 
 private fun encode(bytes: ByteArray) = Base64.getEncoder().encodeToString(bytes)
@@ -249,6 +298,7 @@ internal fun requestError(error: Throwable): String = when (error) {
     }
     is UnknownHostException -> "Нет соединения с интернетом"
     is ConnectException -> "Не удалось подключиться к серверу. Проверьте base URL в настройках."
+    is com.smartcalc.app.data.api.MimoTimeout -> error.message.orEmpty()
     is SocketTimeoutException -> "Сервер не отвечает (тайм-аут). Можно повторить запрос."
     else -> "Не удалось выполнить запрос. Проверьте соединение и свободное место."
 }

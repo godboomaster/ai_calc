@@ -233,7 +233,7 @@ object MathMarkup {
         "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "Delta" to "Δ",
         "epsilon" to "ε", "varepsilon" to "ε", "theta" to "θ", "lambda" to "λ", "mu" to "μ",
         "nu" to "ν", "pi" to "π", "rho" to "ρ", "sigma" to "σ", "tau" to "τ", "phi" to "φ",
-        "varphi" to "φ", "omega" to "ω", "Omega" to "Ω",
+        "Phi" to "Φ", "Psi" to "Ψ", "Gamma" to "Γ", "varphi" to "φ", "omega" to "ω", "Omega" to "Ω",
     )
     private val silent = setOf(
         "left", "right", "big", "bigl", "bigr", "Big", "Bigl", "Bigr", "text", "mathrm", "mathbf", "textbf",
@@ -251,7 +251,7 @@ object MathMarkup {
 
     /** Текстовая замена формулы — когда LaTeX не удалось нарисовать или нужна строка (копирование). */
     fun toPlain(latex: String): String {
-        var s = ENVIRONMENT.replace(latex, "").replace("\\\\", "\n").replace("&", "")
+        var s = ENVIRONMENT.replace(normalizeMatrixRows(latex), "").replace("\\\\", "\n").replace("&", "  ")
         // Вложенные дроби и корни раскрываются изнутри наружу.
         repeat(3) {
             s = FRAC.replace(s) { m -> group(m.groupValues[1]) + "/" + group(m.groupValues[2]) }

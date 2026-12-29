@@ -59,6 +59,7 @@ import com.smartcalc.app.data.library.LibraryVerification
 import com.smartcalc.app.data.search.FoundSource
 import com.smartcalc.app.ui.components.QuickHideButton
 import com.smartcalc.app.ui.template.label
+import com.smartcalc.app.data.history.answerPreview
 import com.smartcalc.app.data.search.FoundSolution
 import com.smartcalc.app.data.search.SearchHit
 import com.smartcalc.app.data.search.TaskSearch
@@ -85,6 +86,7 @@ fun SearchScreen(
     onBack: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenFiles: () -> Unit,
+    onSaved: () -> Unit,
     onAddMaterial: () -> Unit,
     onOpenSolution: () -> Unit,
     onSource: (com.smartcalc.app.data.library.source.SourceSegmentRef) -> Unit,
@@ -125,7 +127,7 @@ fun SearchScreen(
             },
             actions = { QuickHideButton() },
         )
-        LibraryTabs(0, onSearch = {}, onTasks = onOpenLibrary, onFiles = onOpenFiles)
+        LibraryTabs(0, onSearch = {}, onTasks = onOpenLibrary, onFiles = onOpenFiles, onSaved = onSaved)
         OutlinedButton(onClick = onAddMaterial, modifier = Modifier.fillMaxWidth()
             .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp)
             .heightIn(min = 48.dp)) {
@@ -192,7 +194,7 @@ fun SearchScreen(
                     }
                 }
                 items(found, key = { it.entry.key }) { hit ->
-                    HitCard(hit, enabled = true) {
+                    HitCard(vm, hit, enabled = true) {
                         keyboard?.hide()
                         selectedKey = hit.entry.key
                     }
@@ -223,9 +225,9 @@ private fun EmptyBase(hasLibraryExamples: Boolean, onOpenLibrary: () -> Unit) {
 
 /** Найденная задача: откуда и какого типа, условие, ответ и что из запроса совпало. */
 @Composable
-private fun HitCard(hit: SearchHit, enabled: Boolean, onClick: () -> Unit) {
+private fun HitCard(vm: SolutionViewModel, hit: SearchHit, enabled: Boolean, onClick: () -> Unit) {
     val e = hit.entry
-    val answer = remember(e) { FoundSolution.of(e).latestAnswer }
+    val answer = remember(e) { FoundSolution.of(e).answerPreview }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -234,24 +236,29 @@ private fun HitCard(hit: SearchHit, enabled: Boolean, onClick: () -> Unit) {
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        Text(
-            listOfNotNull(e.source.label, e.type).joinToString(" · "),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (e.source == FoundSource.BASE) {
-            Text(
-                "Исходный пример: " + (e.library?.verification ?: LibraryVerification.UNVERIFIED).label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (e.history?.followUps?.isNotEmpty() == true) Text(
-                "Дополнения ИИ не проверены",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    listOfNotNull(e.source.label, e.type).joinToString(" · "),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (e.source == FoundSource.BASE) {
+                    Text(
+                        "Исходный пример: " + (e.library?.verification ?: LibraryVerification.UNVERIFIED).label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (e.history?.followUps?.isNotEmpty() == true) Text(
+                        "Дополнения ИИ не проверены",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            e.library?.let { TaskStar(vm, it.id) }
         }
         Row(verticalAlignment = Alignment.Top, modifier = Modifier.padding(top = 4.dp)) {
             e.conditionImages.firstOrNull()?.let { path ->
@@ -274,7 +281,7 @@ private fun HitCard(hit: SearchHit, enabled: Boolean, onClick: () -> Unit) {
             )
         }
         MathText(
-            "= $answer",
+            answer,
             fontSize = 20.sp,
             maxLines = 2,
             modifier = Modifier.padding(top = 6.dp),

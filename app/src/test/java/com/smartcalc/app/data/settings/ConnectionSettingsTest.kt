@@ -28,6 +28,16 @@ class ConnectionSettingsTest {
         } finally { scope.cancel() }
     }
 
+    @Test fun mimoWithoutSavedFlagDefaultsOffAndManualOptInSurvivesReload() {
+        val imported = decodeConnections("""[{"id":"m","model":"mimo-v2.6-flash","baseUrl":"https://api.xiaomimimo.com/v1"}]""")!!.single()
+        assertFalse(imported.thinkingEnabled)
+        for (enabled in listOf(true, false)) {
+            val saved = encodeConnections(listOf(imported.copy(thinkingEnabled = enabled)))
+            assertEquals(enabled, decodeConnections(saved)!!.single().thinkingEnabled)
+        }
+        assertTrue(ApiConnection(model = "deepseek-flash").thinkingEnabled)
+    }
+
     @Test fun singleConnectionSettingsBecomeFirstConnectionAndKeyIsStoredOnlyOnce() = storeTest { repo, store ->
         store.edit { p ->
             p[stringPreferencesKey("base_url")] = "https://api.deepseek.com"

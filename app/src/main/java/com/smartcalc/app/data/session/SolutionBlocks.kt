@@ -23,9 +23,14 @@ internal fun Solution.blockIds(followUpCount: Int = followUps.size): Set<String>
 
 /** Preserve card choices for this solution even when a new response resets reading positions. */
 internal fun ReadingSession.forSolution(solution: Solution, resetPosition: Boolean = false): ReadingSession {
-    if (solutionId != solution.id) return ReadingSession(solution.id, solution.followUps.size)
+    val selected = when {
+        solution.parallelAnswers == null -> null
+        solutionId != solution.id || resetPosition -> solutionId == solution.id && showModel == true
+        else -> showModel // Keep the legacy marker until restoredFor has translated the old step index.
+    }
+    if (solutionId != solution.id) return ReadingSession(solution.id, solution.followUps.size, showModel = selected)
     val retained = collapsedBlocks.intersect(solution.blockIds(followUpCount))
     return if (resetPosition || followUpCount != solution.followUps.size) {
-        ReadingSession(solution.id, solution.followUps.size, collapsedBlocks = retained)
-    } else copy(collapsedBlocks = retained)
+        ReadingSession(solution.id, solution.followUps.size, collapsedBlocks = retained, showModel = selected)
+    } else copy(collapsedBlocks = retained, showModel = selected)
 }

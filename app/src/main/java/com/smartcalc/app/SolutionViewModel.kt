@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartcalc.app.data.api.OpenAiClient
+import com.smartcalc.app.data.DiagramLabel
 import com.smartcalc.app.data.template.ExampleDraft
 import com.smartcalc.app.data.template.TaskTemplate
 import com.smartcalc.app.data.template.TemplateExample
@@ -28,6 +29,9 @@ import com.smartcalc.app.data.request.SimilarTaskPicker
 import com.smartcalc.app.data.request.TaskInput
 import com.smartcalc.app.data.search.SimilarTasks
 import com.smartcalc.app.data.request.active
+import com.smartcalc.app.data.history.SolutionVersion
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +51,8 @@ class SolutionViewModel(app: Application) : AndroidViewModel(app) {
     private val formatStore = applicationState.formatStore
     private val generation = applicationState.generation
     val request = generation.state
+    val generationStage = generation.runner.stage
+    val calculationPreview = generation.runner.preview
     private val client = OpenAiClient()
 
     val history = historyStore.items
@@ -56,6 +62,7 @@ class SolutionViewModel(app: Application) : AndroidViewModel(app) {
     /** База решённых задач: разделы по типам задач. */
     val library: StateFlow<List<TaskTemplate>> = examples.library
 
+    val savedTasks = applicationState.savedTasks
     val searchEntries = examples.searchEntries
     val armedTemplate = examples.armedTemplate
 
@@ -132,6 +139,16 @@ class SolutionViewModel(app: Application) : AndroidViewModel(app) {
     private val _current = MutableStateFlow(history.value.firstOrNull { it.id == restoredSession.reading.solutionId })
     val current: StateFlow<Solution?> = _current
 
+    internal val version = combine(current, session.map { it.reading.solutionId to it.reading.showModel }
+        .distinctUntilChanged()) { original, (id, model) ->
+        original?.let { SolutionVersion(it, it.id == id && model == true) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly,
+        current.value?.let { SolutionVersion(it, restoredSession.reading.showModel == true) })
+
+    fun selectVersion(model: Boolean) {
+        current.value?.let { sessionActions.selectVersion(it, model) }
+    }
+
     private val _solving = MutableStateFlow(request.value?.active == true)
     val solving: StateFlow<Boolean> = _solving
 
@@ -186,19 +203,30 @@ class SolutionViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun beginRequest(followUp: Boolean = false, send: (ApiSettings?) -> Unit) {
+    private fun beginRequest(followUp: Boolean = false, templateId: String? = armedTemplate.value?.id,
+        send: (ApiSettings?) -> Unit) {
         val attemptSettings = requestSettings
         if (!followUp) _current.value = null
         rememberSolution(_current.value)
         _error.value = null
         _solving.value = true
-        submittedTemplateId = armedTemplate.value?.id
+        submittedTemplateId = templateId
         assistantDisplay.start()
         _shown.value++
         send(attemptSettings)
     }
 
     fun solveText(problem: String) = solve(TaskInput.Text(problem))
+
+    fun solveVariant(problem: String, original: TemplateExample, includeImages: Boolean, labels: List<DiagramLabel>): Boolean {
+        if ((problem.isBlank() && labels.isEmpty()) || solving.value) return false
+        similar.take()
+        beginRequest(templateId = null) {
+            generation.solveVariant(problem, original, includeImages, labels, it)
+        }
+        return true
+    }
+
     fun solveImage(jpeg: ByteArray) = solve(TaskInput.Image(jpeg))
     fun solveGalleryImage(uri: Uri) = solve(TaskInput.Gallery(uri))
     fun solveDocument(uri: Uri) = solve(TaskInput.Document(uri))
@@ -208,7 +236,11 @@ class SolutionViewModel(app: Application) : AndroidViewModel(app) {
      * не закончен или не выбран, задача никуда, кроме короткого запроса подбора, не отправлена.
      */
     private val similar = SimilarTaskPicker(viewModelScope, generation::load, examples::libraryCandidates,
-        { settings, prepared, sections -> client.describeTask(settings, prepared.images, prepared.text, sections) })
+        { settings, prepared, sections -> client.describeTask(settings, prepared.images, prepared.text, sections) },
+        skipSelection = { prepared ->
+            !format.value.isSet && prepared.images.isEmpty() &&
+                com.smartcalc.app.data.api.localSystem(prepared.text.orEmpty()) != null
+        })
     val similarChoice: StateFlow<SimilarChoice?> = similar.state
 
     init {
@@ -256,7 +288,7 @@ class SolutionViewModel(app: Application) : AndroidViewModel(app) {
 
     fun retryRequest() {
         val record = request.value?.takeIf { !it.active && it.error != null } ?: return
-        beginRequest(record.followUp) { generation.retry(it) }
+        beginRequest(record.followUp, templateId = submittedTemplateId) { generation.retry(it) }
     }
 
     fun cancelRequest() = generation.runner.interrupt("Вычисление отменено. Можно повторить запрос.")

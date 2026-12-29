@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.smartcalc.app.ui.components.ReadingDialog
 import com.caverock.androidsvg.SVG
+import com.smartcalc.app.data.plot.readableScheme
 
 /** Схема рисуется на «листе»: модель чертит чёрным по прозрачному, и в тёмной теме линии бы пропали. */
 private val PAPER = Color(0xFFFFFFFF)
@@ -53,7 +54,7 @@ private class Scheme(val svg: SVG, val aspect: Float) {
         fun parse(source: String): Scheme? = try {
             // Внутренние сущности XML схеме не нужны, а раздуть документ ими можно до бесконечности.
             SVG.setInternalEntitiesEnabled(false)
-            val svg = SVG.getFromString(source)
+            val svg = SVG.getFromString(readableScheme(source))
             // Без viewBox непонятно, как вписать рисунок в лист: берём размеры документа или 400×300.
             val box = svg.documentViewBox ?: run {
                 val w = svg.documentWidth.takeIf { it > 0 } ?: 400f

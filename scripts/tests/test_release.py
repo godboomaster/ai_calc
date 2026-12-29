@@ -166,7 +166,7 @@ class ReleaseTests(unittest.TestCase):
         return FakeRunner(), calls
 
     def test_publish_requires_main_at_pushed_commit(self):
-        for options in [{'branch': 'codex/feature'}, {'branch': ''},
+        for options in [{'branch': 'feature/calculator'}, {'branch': ''},
                         {'main_sha': 'f'*40}, {'main_sha': None}]:
             with self.subTest(options=options):
                 runner, calls = self.publisher(absent=True, **options)

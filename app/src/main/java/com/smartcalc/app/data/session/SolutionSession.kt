@@ -39,6 +39,14 @@ class SolutionSession(private val store: SessionStore) {
         }
     }
 
+    fun selectVersion(solution: Solution, model: Boolean) {
+        if (solution.parallelAnswers == null) return
+        updateReading(solution.id, solution.followUps.size) { reading ->
+            if ((reading.showModel == true) == model) reading
+            else ReadingSession(solution.id, solution.followUps.size, target = reading.target, showModel = model)
+        }
+    }
+
     fun setReadingTarget(solution: Solution?, target: ReadingTarget, step: Int = state.value.reading.selectedStep) {
         solution ?: return
         updateReading(solution.id, solution.followUps.size) {

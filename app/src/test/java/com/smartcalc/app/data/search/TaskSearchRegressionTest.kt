@@ -56,9 +56,9 @@ class TaskSearchRegressionTest {
 
     @Test fun latexConditionIsFoundByTypedFormulaFragments() {
         val entries = listOf(
-            entry("exp", "[Практика] 1.2 а) Найти изображение по Лапласу функции ${'$'}f(t) = 1(t)\\cdot e^{\\alpha t}${'$'}, где ${'$'}\\alpha \\in \\mathbb{R}${'$'}"),
-            entry("linear", "[Практика] 1.2 б) Найти изображение по Лапласу функции ${'$'}f(t) = t${'$'}."),
-            entry("power", "1.2 в) Найти изображение степенной функции ${'$'}f(t) = t^n${'$'}."),
+            entry("exp", "Построить график функции ${'$'}f(t) = 1(t)\\cdot e^{\\alpha t}${'$'}, где ${'$'}\\alpha \\in \\mathbb{R}${'$'}"),
+            entry("linear", "Построить график функции ${'$'}f(t) = t${'$'}."),
+            entry("power", "Построить график степенной функции ${'$'}f(t) = t^n${'$'}."),
         )
         fun keys(query: String) = TaskSearch.search(entries, query).map { it.entry.key }
         assertEquals(setOf("exp", "linear", "power"), keys("f(t)").toSet())
@@ -76,8 +76,8 @@ class TaskSearchRegressionTest {
 
     @Test fun typedFormulaDropsTasksThatShareOnlyCoefficients() {
         val entries = listOf(
-            entry("target", "[КР 1] 3. Построить годограф Михайлова ${'$'}${'$'}D(s) = 4s^3 + 2s^2 + 2s + 1${'$'}${'$'}"),
-            entry("sameShape", "Построить годограф Михайлова ${'$'}D(s) = 2s^{3} + 6s^{2} + 12s + 8${'$'}"),
+            entry("target", "Найти корни многочлена ${'$'}${'$'}D(s) = 4s^3 + 2s^2 + 2s + 1${'$'}${'$'}"),
+            entry("sameShape", "Найти корни многочлена ${'$'}D(s) = 2s^{3} + 6s^{2} + 12s + 8${'$'}"),
             entry("numbers", "Найти АЧХ звена ${'$'}W(s) = \\dfrac{4}{3s + 1}${'$'}, шаг 2"),
         )
         fun keys(query: String) = TaskSearch.search(entries, query).map { it.entry.key }

@@ -14,7 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Seeds only an isolated app with synthetic snapshots for Computer Use acceptance; no API. */
+/** Populates the isolated test app with offline snapshots for the history screen. */
 class LibraryAgentSnapshotDeviceTest {
     @Test fun syntheticReadSnapshotsPersistAndRemainAvailableForUiAcceptance() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

@@ -77,10 +77,17 @@ object SimilarTasks {
     fun template(chosen: List<LibraryCandidate>) = TaskTemplate(id = TEMPLATE_ID, name = TEMPLATE_NAME,
         examples = chosen.map { it.example }, updated = 0)
 
+    fun variantTemplate(original: TemplateExample, includeImages: Boolean) = TaskTemplate(
+        id = TEMPLATE_ID, name = "Свой вариант", isVariant = true,
+        requirements = "Используй ход решения исходной задачи как пример. Выполни расчёты и дай ответ для данных новой задачи.",
+        examples = listOf(if (includeImages) original else original.copy(conditionImages = emptyList(), solutionImages = emptyList())),
+        updated = 0,
+    )
+
     private fun normalize(name: String) = name.lowercase().replace('ё', 'е')
         .replace(Regex("[«»\"'“”]"), "").replace(Regex("\\s+"), " ").trim().trimEnd('.')
 
-    /** Модель может назвать раздел короче («Критерий Михайлова» вместо «Лекции. Критерий Михайлова»). */
+    /** Модель может назвать раздел короче («Кинематика» вместо «Физика. Кинематика»). */
     private fun sameSection(section: String, named: String) =
         section == named || named.length >= MIN_SECTION_PART && section.contains(named)
 }

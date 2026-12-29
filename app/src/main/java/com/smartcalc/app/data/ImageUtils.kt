@@ -32,10 +32,18 @@ object ImageUtils {
     }
 
     private fun compressSource(maxPixels: Int? = null, open: () -> InputStream): ByteArray {
+        val bitmap = decodeOriented(MAX_SIDE, maxPixels, open)
+        return try { compressBitmap(bitmap) } finally { bitmap.recycle() }
+    }
+
+    internal fun decodeFile(path: String, maxSide: Int): Bitmap =
+        decodeOriented(maxSide, null) { File(path).inputStream() }
+
+    private fun decodeOriented(maxSide: Int, maxPixels: Int?, open: () -> InputStream): Bitmap {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         open().use { BitmapFactory.decodeStream(it, null, bounds) }
         val options = BitmapFactory.Options().apply {
-            inSampleSize = imageDecodeSampleSize(bounds.outWidth, bounds.outHeight, MAX_SIDE)
+            inSampleSize = imageDecodeSampleSize(bounds.outWidth, bounds.outHeight, maxSide)
             if (maxPixels != null) {
                 require(maxPixels > 0)
                 while (((bounds.outWidth + inSampleSize - 1) / inSampleSize).toLong() *
@@ -51,16 +59,9 @@ object ImageUtils {
         }
         val bitmap = open().use { BitmapFactory.decodeStream(it, null, options) }
             ?: throw DocumentException("Не удалось прочитать изображение")
-        try {
-            val oriented = applyExifOrientation(bitmap, orientation)
-            try {
-                return compressBitmap(oriented)
-            } finally {
-                if (oriented !== bitmap) oriented.recycle()
-            }
-        } finally {
-            bitmap.recycle()
-        }
+        val oriented = applyExifOrientation(bitmap, orientation)
+        if (oriented !== bitmap) bitmap.recycle()
+        return oriented
     }
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {

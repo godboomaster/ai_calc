@@ -41,6 +41,7 @@ data class RequestRecord(
     val error: String? = null,
     val unread: Boolean = false,
     val startedAt: Long = System.currentTimeMillis(),
+    val requiresChosenExamples: Boolean = false,
 )
 
 val RequestRecord.active: Boolean

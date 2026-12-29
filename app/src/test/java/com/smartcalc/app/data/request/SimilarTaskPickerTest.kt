@@ -43,9 +43,17 @@ class SimilarTaskPickerTest {
         },
         library = { candidates },
         describe = { _, prepared, sections -> described = prepared to sections; describe() },
-        describeError = { it.message.orEmpty() }, compute = EmptyCoroutineContext)
+        describeError = { it.message.orEmpty() }, compute = EmptyCoroutineContext,
+        skipSelection = { com.smartcalc.app.data.api.localSystem(it.text.orEmpty()) != null })
 
     @After fun tearDown() = scope.cancel()
+
+    @Test fun localSystemSkipsRemoteDescriptionAndSelection() {
+        picker.start(TaskInput.Text("Найди переходную матрицу. x1′=x2; x2′=−x1−2x2+u."), settings)
+        assertEquals(SimilarChoice.Status.READY, picker.state.value?.status)
+        assertTrue(picker.state.value!!.candidates.isEmpty())
+        assertNull(described)
+    }
 
     @Test fun photoIsReadOnceAndCandidatesOfNamedTypeAreOffered() {
         picker.start(TaskInput.Image(byteArrayOf(1)), settings)

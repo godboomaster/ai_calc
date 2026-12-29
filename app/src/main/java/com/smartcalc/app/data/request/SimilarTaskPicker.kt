@@ -50,6 +50,7 @@ class SimilarTaskPicker(
     private val describeError: (Throwable) -> String = ::requestError,
     /** Сравнение со всей библиотекой — не на главном потоке. */
     private val compute: CoroutineContext = Dispatchers.Default,
+    private val skipSelection: (PreparedRequest) -> Boolean = { false },
 ) {
     private val mutable = MutableStateFlow<SimilarChoice?>(null)
     val state: StateFlow<SimilarChoice?> = mutable.asStateFlow()
@@ -85,6 +86,10 @@ class SimilarTaskPicker(
         try {
             val prepared = state.value?.prepared ?: load(input)
             update(id) { it.copy(prepared = prepared) }
+            if (withContext(compute) { skipSelection(prepared) }) {
+                update(id) { it.copy(status = SimilarChoice.Status.READY) }
+                return
+            }
             val candidates = library()
             if (candidates.isEmpty()) {
                 update(id) { it.copy(status = SimilarChoice.Status.READY) }

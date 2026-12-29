@@ -1,12 +1,15 @@
 package com.smartcalc.app.data.request
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.smartcalc.app.data.api.TemplatePrompt
+import com.smartcalc.app.data.search.FoundSolution
+import com.smartcalc.app.data.search.TaskSearch
 import com.smartcalc.app.data.format.SolutionFormat
 import com.smartcalc.app.data.search.LibraryCandidate
 import com.smartcalc.app.data.search.SimilarTasks
 import com.smartcalc.app.data.template.TaskTemplate
 import com.smartcalc.app.data.template.TemplateExample
+import com.smartcalc.app.data.template.TemplateStore
+import com.smartcalc.app.data.history.FollowUp
 import com.smartcalc.app.data.history.HistoryStore
 import com.smartcalc.app.data.library.agent.LibraryCatalog
 import com.smartcalc.app.data.session.SessionStore
@@ -31,7 +34,6 @@ class GenerationConnectionTest {
     @get:Rule val temporary = TemporaryFolder()
 
     private suspend fun fixture(startService: (SettingsRepository) -> Unit = {},
-        templatePrompt: suspend (TaskTemplate) -> TemplatePrompt = { error("No template in fixture") },
         block: suspend (GenerationController, SettingsRepository, HistoryStore, File) -> Unit,
     ) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -39,13 +41,66 @@ class GenerationConnectionTest {
         try {
             val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) { File(root, "settings.preferences_pb") })
             val history = HistoryStore(root)
+            val templates = TemplateStore(root)
             val controller = GenerationController(scope, history, SessionStore(File(root, "session.json"), scope),
                 currentFormat = { SolutionFormat() }, readFormatSample = { null },
-                loadTemplatePrompt = templatePrompt, libraryCatalog = { LibraryCatalog(emptyList()) },
+                loadTemplatePrompt = { templatePrompt(templates, it) }, libraryCatalog = { LibraryCatalog(emptyList()) },
                 requestDirectory = File(root, "requests"), startService = { startService(settings) },
                 loadGallery = { error("Not used") }, loadDocument = { error("Not used") })
             block(controller, settings, history, root)
         } finally { scope.cancel() }
+    }
+
+    @Test fun discreteVariantShowsCalculationWhileMimoIsPendingAndMergesOneRecord() = runBlocking {
+        val received = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        LoopbackServer(listOf(200 to finalMessage()), received, release).use { server -> fixture { controller, settings, history, root ->
+            settings.saveConnection(server.connection("A").copy(model = "mimo-v2.6-flash"), activate = true)
+            val task = "Выполни дискретизацию системы при постоянном входе.\nx1′=x2; x2′=−4x1−2x2+u."
+            val edited = task.replace("2x2", "3x2")
+            controller.solveVariant(edited, TemplateExample(condition = task, solution = "Пример"),
+                false, emptyList(), settings.settings.first())
+            withTimeout(5000) {
+                received.await()
+                val preview = controller.runner.preview.first { it != null }!!
+                assertEquals(edited, preview.problem)
+                assertTrue(preview.answer.contains("""\Psi(t_{k+1},t_k)"""))
+                assertTrue(controller.state.value!!.active)
+                assertEquals(preview.id, history.items.first { it.isNotEmpty() }.single().id)
+            }
+            release.complete(Unit)
+            controller.awaitStatus(RequestStatus.SUCCEEDED)
+            assertNull(controller.runner.preview.value)
+            val saved = history.items.value.single()
+            assertEquals(edited, saved.problem)
+            assertTrue(saved.answer.contains("""\Psi(t_{k+1},t_k)"""))
+            assertTrue(saved.steps.any { it.title == "Калькулятор · Дискретизация" })
+            assertTrue(saved.answer.contains("MiMo") && saved.answer.endsWith("4"))
+            val reopened = HistoryStore(root).items.value.single()
+            assertEquals("4", reopened.parallelAnswers?.model)
+            assertTrue(reopened.parallelAnswers!!.calculator.contains("""\Psi(t_{k+1},t_k)"""))
+            assertEquals(1, server.requests.size)
+            assertTrue(server.requests.single().body.toString().contains("3x2"))
+        } }
+    }
+
+    @Test fun cancellingModelRetainsSavedCalculation() = runBlocking {
+        val received = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        LoopbackServer(listOf(200 to finalMessage()), received, release).use { server -> fixture { controller, settings, history, _ ->
+            settings.saveConnection(server.connection("A"), activate = true)
+            val task = "Найди переходную матрицу. x1′=x2; x2′=−x1−2x2+u."
+            controller.solve(TaskInput.Text(task), null, settings.settings.first())
+            val preview = withTimeout(5000) {
+                received.await()
+                controller.runner.preview.first { it != null }!!
+            }
+            controller.runner.interrupt("Отменено")
+            release.complete(Unit)
+            assertNull(controller.runner.preview.value)
+            assertEquals(preview, history.items.value.single())
+            assertEquals(RequestStatus.INTERRUPTED, controller.state.value?.status)
+        } }
     }
 
     @Test fun delayedAttachmentKeepsAAndExplicitRetryUsesB() = runBlocking {
@@ -192,9 +247,7 @@ class GenerationConnectionTest {
 
     @Test fun chosenSimilarTasksGoAsExamplesInsteadOfAgentSearch() = runBlocking {
         LoopbackServer(listOf(200 to finalMessage())).use { server ->
-            fixture(templatePrompt = { t ->
-                TemplatePrompt(t.name, t.requirements, t.examples.map { TemplatePrompt.Example(it.condition, emptyList(), it.solution, emptyList()) })
-            }) { controller, settings, history, _ ->
+            fixture { controller, settings, history, _ ->
                 settings.saveConnection(server.connection("A"), activate = true)
                 settings.saveSolving("prompt", libraryToolsEnabled = true)
                 val chosen = LibraryCandidate("section#0", "Раздел", TemplateExample(condition = "Похожее условие", solution = "Похожее решение"))
@@ -207,6 +260,54 @@ class GenerationConnectionTest {
                 assertEquals(SimilarTasks.TEMPLATE_NAME, history.items.value.single().template)
             }
         }
+    }
+
+    @Test fun variantSendsEditedConditionWithTheOriginalExampleEvenOnRetry() = runBlocking {
+        LoopbackServer(listOf(503 to null, 200 to finalMessage())).use { server -> fixture { controller, settings, _, root ->
+            settings.saveConnection(server.connection("A"), activate = true)
+            val image = File(root, "graph.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val original = TemplateExample(condition = "Решите уравнение 2x + 5 = 13.",
+                conditionImages = listOf(image.path), solution = "Вычитаем 5 и делим на 2.", answer = "x = 4")
+            val library = listOf(TaskTemplate(name = "Алгебра", examples = listOf(original)))
+            val entry = TaskSearch.entries(library, emptyList(), emptyList()).single()
+            val saved = FoundSolution.of(entry).copy(followUps = listOf(FollowUp("Дополнительный вопрос", "Ответ из истории")))
+            val reopened = TaskSearch.entries(library, emptyList(), listOf(saved)).single()
+            val edited = original.condition.replace("13", "19")
+            controller.solve(TaskInput.Text(edited), SimilarTasks.variantTemplate(requireNotNull(reopened.originalExample), includeImages = true),
+                settings.settings.first())
+            controller.awaitStatus(RequestStatus.FAILED)
+            controller.retry(settings.settings.first())
+            controller.awaitStatus(RequestStatus.SUCCEEDED)
+
+            assertEquals(2, server.requests.size)
+            for (request in server.requests) {
+                val body = request.body
+                assertNull(body["tools"])
+                val parts = body.getValue("messages").jsonArray.last().jsonObject.getValue("content").jsonArray
+                val texts = parts.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
+                assertEquals("Новая задача: $edited", texts.last())
+                assertTrue("Пример 1. Условие:\n${original.condition}" in texts)
+                assertTrue("Пример 1. Решение:\n${original.solution}\n\nОтвет: ${original.answer}" in texts)
+                assertFalse(texts.any { "Ответ из истории" in it })
+                assertEquals("data:image/jpeg;base64,AQID",
+                    parts.single { "image_url" in it.jsonObject }.jsonObject.getValue("image_url").jsonObject.getValue("url").jsonPrimitive.content)
+            }
+        } }
+    }
+
+    @Test fun retryCannotSendVariantWithoutItsSelectedExample() = runBlocking {
+        LoopbackServer(emptyList()).use { server -> fixture { controller, settings, _, root ->
+            settings.saveConnection(server.connection("A"), activate = true)
+            val original = TemplateExample(condition = "Найти корни уравнения", solutionImages = listOf(File(root, "missing.jpg").path))
+            controller.solve(TaskInput.Text("Найти корни x² = 9"), SimilarTasks.variantTemplate(original, includeImages = true),
+                settings.settings.first())
+            controller.awaitStatus(RequestStatus.FAILED)
+            assertTrue(controller.state.value!!.error!!.contains("изображение"))
+            controller.retry(settings.settings.first())
+            controller.awaitStatus(RequestStatus.FAILED)
+            assertTrue(controller.state.value!!.error!!.contains("Выберите его заново"))
+            assertTrue(server.requests.isEmpty())
+        } }
     }
 
     private suspend fun GenerationController.awaitStatus(status: RequestStatus) =

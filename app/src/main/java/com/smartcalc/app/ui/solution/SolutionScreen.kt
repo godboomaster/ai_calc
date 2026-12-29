@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.smartcalc.app.SolutionViewModel
 import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.history.SolutionVersion
 import com.smartcalc.app.data.history.SolutionStep
 import com.smartcalc.app.data.library.agent.LibraryAgentReport
 import com.smartcalc.app.data.session.ListPosition
@@ -88,7 +89,18 @@ fun SolutionScreen(
     onHideToCalculator: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    val solution by vm.current.collectAsState()
+    val version = vm.version.collectAsState().value
+    androidx.compose.runtime.key(version?.showModel) {
+        SolutionContent(vm, version, onBack, onOpenCalculator, onHideToCalculator)
+    }
+}
+
+@Composable
+private fun SolutionContent(
+    vm: SolutionViewModel, version: SolutionVersion?,
+    onBack: () -> Unit, onOpenCalculator: () -> Unit, onHideToCalculator: () -> Unit,
+) {
+    val solution = version?.solution
     val session by vm.session.collectAsState()
     var copied by remember(solution?.id) { mutableStateOf(false) }
     var menuOpen by remember(solution?.id) { mutableStateOf(false) }
@@ -153,6 +165,7 @@ fun SolutionScreen(
             QuickHideButton()
         }
 
+        version?.let { VersionPicker(it, vm::selectVersion) }
         val s = solution
         if (s == null) {
             Text(
@@ -237,7 +250,7 @@ fun SolutionScreen(
                     )
                 }
             }
-            stepsAndAnswer(s.steps, s.answer, numbered, 0, collapsed, toggleBlock, s.agentReport)
+            stepsAndAnswer(s.id, s.steps, s.answer, numbered, 0, collapsed, toggleBlock, s.agentReport, version.stepOffset)
             s.followUps.forEachIndexed { index, f ->
                 val group = index + 1
                 val questionKey = SolutionBlockId.question(group)
@@ -250,7 +263,7 @@ fun SolutionScreen(
                         MathText(f.question, fontSize = 17.sp)
                     }
                 }
-                stepsAndAnswer(f.steps, f.answer, numbered, group, collapsed, toggleBlock, f.agentReport)
+                stepsAndAnswer(s.id, f.steps, f.answer, numbered, group, collapsed, toggleBlock, f.agentReport)
             }
             item(key = "add-followup") {
                 // Вопрос к этому решению — в строке калькулятора, ответ — на его дисплее.
@@ -284,8 +297,8 @@ fun SolutionScreen(
 
 /** Шаги одного ответа (исходного или на дополнение) и сам ответ отдельным блоком. */
 private fun LazyListScope.stepsAndAnswer(
-    steps: List<SolutionStep>, answer: String, numbered: Boolean,
-    group: Int, collapsed: Set<String>, onToggle: (String) -> Unit, agentReport: LibraryAgentReport? = null,
+    owner: String, steps: List<SolutionStep>, answer: String, numbered: Boolean,
+    group: Int, collapsed: Set<String>, onToggle: (String) -> Unit, agentReport: LibraryAgentReport? = null, stepOffset: Int = 0,
 ) {
     itemsIndexed(steps, key = { index, _ -> SolutionBlockId.step(group, index) }) { index, step ->
         val blockKey = SolutionBlockId.step(group, index)
@@ -298,7 +311,7 @@ private fun LazyListScope.stepsAndAnswer(
             if (step.content.isNotBlank()) MathText(step.content, fontSize = 16.sp)
             StepImages(step.images)
             step.plot?.let {
-                PlotView(it, container = MaterialTheme.colorScheme.surface, modifier = Modifier.padding(top = 12.dp))
+                PlotView(it, owner = owner, group = group, step = index + stepOffset, container = MaterialTheme.colorScheme.surface, modifier = Modifier.padding(top = 12.dp))
             }
             step.svg?.let { SchemeView(it, modifier = Modifier.padding(top = 12.dp)) }
         }

@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Calculate
@@ -49,6 +50,9 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
+import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.ui.solution.StepImages
+import com.smartcalc.app.ui.solution.VersionPicker
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,17 +82,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.intl.LocaleList
 import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.LineBreak
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -100,6 +101,8 @@ import com.smartcalc.app.ui.components.QuickHideButton
 import com.smartcalc.app.ui.math.MathMarkup
 import com.smartcalc.app.ui.settings.ConnectionPicker
 import com.smartcalc.app.ui.math.MathText
+import com.smartcalc.app.ui.plot.PlotView
+import com.smartcalc.app.ui.scheme.SchemeView
 import kotlinx.coroutines.delay
 
 /** Шрифт уменьшается с ростом выражения, а не уезжает за край экрана. */
@@ -118,7 +121,7 @@ private class AiAction(
     val onClick: () -> Unit,
 )
 
-private val aiActionLineHeight = 13.sp
+private val aiActionLineHeight = 15.sp
 
 @Composable
 private fun AiActionLabel(action: AiAction) {
@@ -126,7 +129,7 @@ private fun AiActionLabel(action: AiAction) {
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val twoLines = with(LocalDensity.current) { aiActionLineHeight.toDp() * 2 }
+        val twoLines = with(LocalDensity.current) { aiActionLineHeight.toDp() * 2 + 2.dp }
         val showIcon = maxHeight >= twoLines + 16.dp
         val phrase = ' ' in action.label
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -183,6 +186,7 @@ fun CalculatorScreen(
     onOpenConnections: () -> Unit = onOpenSettings,
     onOpenFormat: () -> Unit,
     onOpenTemplates: () -> Unit,
+    onOpenSaved: () -> Unit,
     /** Поиск готовых решений; в запрос сразу подставляются числа, набранные на калькуляторе. */
     onOpenSearch: (query: String) -> Unit,
 ) {
@@ -195,7 +199,8 @@ fun CalculatorScreen(
     var showErrorDetails by remember(error) { mutableStateOf(false) }
     val pending by vm.pending.collectAsState()
     val request by vm.request.collectAsState()
-    val solution by vm.current.collectAsState()
+    val version = vm.version.collectAsState().value
+    val solution = version?.solution
     val format by vm.format.collectAsState()
     val template by vm.armedTemplate.collectAsState()
     val templates by vm.templates.collectAsState()
@@ -220,7 +225,7 @@ fun CalculatorScreen(
     val followUp = modes.state.followUp
     val field = modes.field
     val answerVisible = presentation.answerVisible
-    val answerScroll = key(solution?.id, solution?.followUps?.size) {
+    val answerScroll = key(version?.showModel, solution?.id, solution?.followUps?.size) {
         val initialScroll = remember { vm.session.value.reading.answerScroll }
         rememberScrollState(initial = initialScroll)
     }
@@ -260,6 +265,8 @@ fun CalculatorScreen(
             }, confirmButton = { TextButton(onClick = { showErrorDetails = false }) { Text("Закрыть") } })
     }
 
+    // The display, step markers and key handlers must change together.
+    key(version?.showModel == true) {
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -269,7 +276,7 @@ fun CalculatorScreen(
         val rowCount = 6
         val rowGaps = 8.dp * (rowCount - 1).toFloat()
         val minimumKeyHeight = if (aiKeys) {
-            maxOf(48.dp, with(LocalDensity.current) { aiActionLineHeight.toDp() * 2 } + 4.dp)
+            maxOf(48.dp, with(LocalDensity.current) { aiActionLineHeight.toDp() * 2 + 2.dp } + 4.dp)
         } else 48.dp
         val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.5f)
         // Крупному системному шрифту нужно больше места на условие и ответ. Если места совсем мало,
@@ -437,13 +444,25 @@ fun CalculatorScreen(
                         }
 
                         CalculatorDisplayMode.SOLVING -> Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                            Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
-                                contentAlignment = Alignment.BottomEnd) {
-                                DisplayCaption(pending ?: "Задача с фото", maxLines = captionMaxLines)
+                            val calculated by vm.calculationPreview.collectAsState()
+                            val local = calculated?.takeIf { it.id == request?.id }
+                            if (local == null) {
+                                Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                                    contentAlignment = Alignment.BottomEnd) {
+                                    DisplayCaption(pending ?: "Задача с фото", maxLines = captionMaxLines)
+                                }
+                            } else {
+                                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Калькулятор", style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.primary)
+                                    DisplaySolution(local, stepOffset = 0)
+                                }
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically) {
-                                SolvingDots()
+                                val stage by vm.generationStage.collectAsState()
+                                SolvingProgress(request?.startedAt, stage, Modifier.weight(1f))
                                 TextButton(onClick = vm::cancelRequest) { Text("Отменить") }
                             }
                         }
@@ -465,30 +484,27 @@ fun CalculatorScreen(
                         }
 
                         CalculatorDisplayMode.ANSWER -> Column(
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f, fill = version?.pair != null && solution?.followUps?.isEmpty() == true),
                             horizontalAlignment = Alignment.End,
                         ) {
                             val s = solution!!
-                            // У ответа на дополнение подпись — сам вопрос со стрелкой продолжения.
-                            DisplayCaption(
-                                if (s.followUps.isEmpty()) s.problem else "↳ ${s.latestQuestion}",
-                                maxLines = captionMaxLines,
-                            )
-                            // Длинный ответ не выталкивает клавиатуру, а прокручивается внутри дисплея.
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .verticalScroll(answerScroll),
-                            ) {
-                                val size = answerFontSize(MathMarkup.plain(s.latestAnswer).length)
-                                MathText(
-                                    s.latestAnswer,
-                                    fontSize = size,
-                                    textAlign = TextAlign.End,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp, bottom = 16.dp),
-                                )
+                            val pair = version?.pair?.takeIf { s.followUps.isEmpty() }
+                            if (pair != null) VersionPicker(version!!, vm::selectVersion)
+                            // Условие уходит вверх вместе с шагами, клавиши остаются на месте.
+                            key(s.id, s.followUps.size, version?.showModel) {
+                                Column(
+                                    modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                                        .verticalScroll(answerScroll).padding(bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (pair == null) {
+                                        DisplayCaption(
+                                            if (s.followUps.isEmpty()) s.problem else "↳ ${s.latestQuestion}",
+                                            maxLines = if (steps.isEmpty()) captionMaxLines else 1,
+                                        )
+                                    }
+                                    DisplaySolution(s, stepOffset = if (pair == null) 0 else version!!.stepOffset)
+                                }
                             }
                         }
                         CalculatorDisplayMode.EMPTY -> Unit
@@ -502,7 +518,7 @@ fun CalculatorScreen(
 
             // В режиме ИИ клавиатура та же, только цифры 1–9 становятся действиями: 1–4 — откуда взять
             // задачу, 5–6 — история и настройки, 7–8 — шаблон и формат, 9 — поиск готового решения.
-            // 0 и операции считают как обычно.
+            // Точка открывает сохранённые задачи. Ноль и операции работают как обычно.
             val aiActions: Map<Char, AiAction> = mapOf(
                 '1' to AiAction("Написать", Icons.Outlined.Edit, onClick = ::tapDisplay),
                 '2' to AiAction("Камера", Icons.Outlined.PhotoCamera, onClick = onOpenCamera),
@@ -531,7 +547,9 @@ fun CalculatorScreen(
             fun RowScope.DigitKey(digit: Char) {
                 val action = aiActions[digit]?.takeIf { aiKeys }
                 if (action != null) {
-                    CalcKey(if (action.highlighted) operatorColor else numberColor, onClick = action.onClick) {
+                    CalcKey(if (action.highlighted) operatorColor else numberColor,
+                        onLongClick = if (digit == '9') onOpenSaved else null,
+                        onClick = action.onClick) {
                         AiActionLabel(action)
                     }
                     return
@@ -584,7 +602,13 @@ fun CalculatorScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             CalcKey("%", numberColor) { input("%") }
                             DigitKey('0')
-                            CalcKey(".", numberColor) { input(".") }
+                            if (aiKeys) {
+                                CalcKey(numberColor, onClick = onOpenSaved) {
+                                    AiActionLabel(AiAction("Сохранённые", Icons.Filled.Star, onClick = onOpenSaved))
+                                }
+                            } else {
+                                CalcKey(".", numberColor) { input(".") }
+                            }
                             CalcKey("⌫", numberColor, onLongClick = { clear() }) {
                                 modes.dispatch(CalculatorEvent.Delete)
                             }
@@ -602,6 +626,7 @@ fun CalculatorScreen(
                 }
             }
         }
+    }
     }
 }
 
@@ -711,6 +736,34 @@ private fun InputField(
     )
 }
 
+/** Одна развёрнутая лента для предварительного расчёта и выбранного решения. */
+@Composable
+private fun DisplaySolution(solution: Solution, stepOffset: Int) {
+    val steps = solution.latestSteps
+    val answer = solution.latestAnswer.removePrefix("Пересчитано по условию.\n")
+    val accent = MaterialTheme.colorScheme.primary
+    steps.forEachIndexed { index, step ->
+        val title = step.title.ifBlank { "Шаг ${index + 1}" }
+        MathText(title, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            color = accent, modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+        if (step.content.isNotBlank()) MathText(step.content, fontSize = 16.sp)
+        StepImages(step.images)
+        step.plot?.let {
+            PlotView(it, owner = solution.id, group = solution.followUps.size, step = index + stepOffset,
+                container = MaterialTheme.colorScheme.surface)
+        }
+        step.svg?.let { SchemeView(it) }
+    }
+    if (answer.isBlank()) return
+    if (steps.isNotEmpty()) {
+        Text("Ответ", style = MaterialTheme.typography.titleMedium, color = accent)
+        MathText(answer, fontSize = 18.sp, modifier = Modifier.fillMaxWidth())
+    } else {
+        MathText(answer, fontSize = answerFontSize(MathMarkup.plain(answer).length),
+            textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+    }
+}
+
 @Composable
 private fun DisplayCaption(text: String, maxLines: Int = 3) {
     MathText(
@@ -723,21 +776,23 @@ private fun DisplayCaption(text: String, maxLines: Int = 3) {
     )
 }
 
-/** Точки бегут, как на ожидающем дисплее; недостающие прозрачные — текст не прыгает. */
 @Composable
-private fun SolvingDots() {
-    var dots by remember { mutableIntStateOf(1) }
-    LaunchedEffect(Unit) {
+internal fun SolvingProgress(startedAt: Long?, stage: String, modifier: Modifier = Modifier) {
+    fun elapsed() = ((System.currentTimeMillis() - (startedAt ?: System.currentTimeMillis())) / 1000)
+        .coerceIn(0, 3599).toInt()
+    var seconds by remember(startedAt) { mutableIntStateOf(elapsed()) }
+    LaunchedEffect(startedAt) {
         while (true) {
-            delay(400)
-            dots = dots % 3 + 1
+            seconds = elapsed()
+            delay(500)
         }
     }
-    val text = buildAnnotatedString {
-        append("•".repeat(dots))
-        withStyle(SpanStyle(color = Color.Transparent)) { append("•".repeat(3 - dots)) }
+    val time = (seconds / 60).toString() + ":" + (seconds % 60).toString().padStart(2, '0')
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(time, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Text(stage.ifBlank { "Подготовка" }, style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
-    Text(text, fontSize = 52.sp, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp))
 }
 
 /** Ответы ИИ длиннее чисел, поэтому к шкале калькулятора добавлены меньшие шаги. */

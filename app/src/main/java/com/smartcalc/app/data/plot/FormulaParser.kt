@@ -65,7 +65,7 @@ object FormulaParser {
         val normalized = source
             .replace('·', '*').replace('×', '*').replace('−', '-').replace('–', '-').replace('÷', '/')
             .replace("²", "^2").replace("³", "^3")
-            .replace("**", "^")
+            .replace("**", "^").replace("≥", ">=").replace("≤", "<=")
         if (normalized.isBlank()) throw ParseException("Пустая формула")
         return Parser(normalized, names).parse()
     }
@@ -81,6 +81,42 @@ object FormulaParser {
         }
 
         private fun expression(): Formula {
+            val left = sum()
+            skipWhitespace()
+            val op = listOf(">=", "<=", "==", "!=", ">", "<").firstOrNull { input.startsWith(it, pos) }
+            val test = if (op == null) left else {
+                pos += op.length
+                val right = sum()
+                Formula { v ->
+                    val a = left.eval(v)
+                    val b = right.eval(v)
+                    if (a.isNaN() || b.isNaN()) Double.NaN
+                    else if (when (op) {
+                        ">=" -> a >= b
+                        "<=" -> a <= b
+                        ">" -> a > b
+                        "<" -> a < b
+                        "==" -> a == b
+                        else -> a != b
+                    }) 1.0 else 0.0
+                }
+            }
+            if (!match('?')) return test
+            val yes = expression()
+            if (!match(':')) throw ParseException("Пропущено двоеточие в условии")
+            return branch(test, yes, expression())
+        }
+
+        private fun branch(test: Formula, yes: Formula, no: Formula) = Formula { v ->
+            val result = test.eval(v)
+            when {
+                result.isNaN() -> Double.NaN
+                result == 0.0 -> no.eval(v)
+                else -> yes.eval(v)
+            }
+        }
+
+        private fun sum(): Formula {
             var f = term()
             while (true) {
                 val left = f
@@ -169,6 +205,16 @@ object FormulaParser {
             val name = input.substring(start, pos)
             skipWhitespace()
             if (pos < input.length && input[pos] == '(') {
+                if (name.equals("if", true)) {
+                    pos++
+                    val test = expression()
+                    if (!match(',')) throw ParseException("if ждёт три аргумента")
+                    val yes = expression()
+                    if (!match(',')) throw ParseException("if ждёт три аргумента")
+                    val no = expression()
+                    if (!match(')')) throw ParseException("Нет закрывающей скобки после if")
+                    return branch(test, yes, no)
+                }
                 functions1[name.lowercase()]?.let { fn ->
                     pos++
                     val arg = expression()

@@ -38,6 +38,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,7 +72,16 @@ fun SimilarTasksScreen(vm: SolutionViewModel, onClose: () -> Unit) {
     LaunchedEffect(choice == null) { if (choice == null) onClose() }
     BackHandler(onBack = vm::cancelSimilar)
     val current = choice ?: return
-    var opened by remember(current.id) { mutableStateOf<LibraryCandidate?>(null) }
+    var openedId by rememberSaveable(current.id) { mutableStateOf<String?>(null) }
+    var editingVariant by rememberSaveable(current.id) { mutableStateOf(false) }
+    val opened = current.candidates.firstOrNull { it.id == openedId }
+    if (editingVariant && opened != null) {
+        val solving by vm.solving.collectAsState()
+        TaskVariantScreen(opened.example, solving, onBack = { editingVariant = false }) { condition, includeImages, labels ->
+            vm.solveVariant(condition, opened.example, includeImages, labels)
+        }
+        return
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -114,7 +124,7 @@ fun SimilarTasksScreen(vm: SolutionViewModel, onClose: () -> Unit) {
                     }
                     items(current.candidates, key = { it.id }) { candidate ->
                         CandidateCard(candidate, candidate.id in current.selected,
-                            onToggle = { vm.toggleSimilar(candidate.id) }, onOpen = { opened = candidate })
+                            onToggle = { vm.toggleSimilar(candidate.id) }, onOpen = { openedId = candidate.id })
                     }
                 }
             }
@@ -129,7 +139,7 @@ fun SimilarTasksScreen(vm: SolutionViewModel, onClose: () -> Unit) {
             }
         }
     }
-    opened?.let { CandidateDialog(it, onClose = { opened = null }) }
+    opened?.let { CandidateDialog(it, onClose = { openedId = null }, onVariant = { editingVariant = true }) }
 }
 
 /** Что уходит: текст задачи или фото; у фото — ещё и то, что прочитала модель. */
@@ -207,7 +217,7 @@ private fun CandidateCard(candidate: LibraryCandidate, checked: Boolean, onToggl
 }
 
 @Composable
-private fun CandidateDialog(candidate: LibraryCandidate, onClose: () -> Unit) {
+private fun CandidateDialog(candidate: LibraryCandidate, onClose: () -> Unit, onVariant: () -> Unit) {
     val example = candidate.example
     ReadingDialog("Похожая задача", onBack = onClose) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -225,6 +235,9 @@ private fun CandidateDialog(candidate: LibraryCandidate, onClose: () -> Unit) {
                 Text("Ответ", style = MaterialTheme.typography.labelLarge)
                 MathText(example.answer)
             }
+        }
+        FormActions {
+            OutlinedButton(onClick = onVariant, modifier = Modifier.fillMaxWidth()) { Text("Решить свой вариант") }
         }
     }
 }

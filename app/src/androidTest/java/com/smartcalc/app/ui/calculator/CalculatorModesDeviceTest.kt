@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performSemanticsAction
@@ -28,6 +29,8 @@ import com.smartcalc.app.MainActivity
 import com.smartcalc.app.SmartCalcApplication
 import com.smartcalc.app.SolutionViewModel
 import com.smartcalc.app.data.history.Solution
+import com.smartcalc.app.data.history.SolutionStep
+import com.smartcalc.app.data.history.ParallelAnswers
 import com.smartcalc.app.data.session.SessionState
 import com.smartcalc.app.ui.AppRoot
 import com.smartcalc.app.ui.theme.SmartCalcTheme
@@ -111,6 +114,41 @@ class CalculatorModesDeviceTest {
             }
         }
         assertTrue("Clipped assistant labels: ${clipped.joinToString()}", clipped.isEmpty())
+    }
+
+    @Test fun displayScrollsThroughSelectedStepsThenAnswerWithoutMovingKeys() {
+        val solution = runBlocking {
+            app.historyStore.add(Solution(
+                id = "calculator-full-solution", problem = "Synthetic problem", answer = "Local result",
+                steps = List(12) { SolutionStep("Stage $it", "Calculation $it") } +
+                    SolutionStep("Model step", "Model calculation"),
+                parallelAnswers = ParallelAnswers("Local result", "MiMo", "Model result", 12),
+            ))
+        }
+        ui.runOnIdle { vm.open(solution) }
+        ui.onNodeWithText("Калькулятор").performClick()
+        ui.onNodeWithText("Stage 0", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("Calculation 11", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Local result", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("C").assertIsDisplayed()
+        ui.onNodeWithText("MiMo").performClick()
+        ui.onNodeWithText("Model step", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithText("Model result", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        ui.onAllNodesWithText("Stage 0", useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    @Test fun wideMatrixScrollsInsideSolutionAboveKeypad() {
+        val matrix = "\\begin{pmatrix}" + List(10) { "123456" }.joinToString("&") + "\\end{pmatrix}"
+        val solution = runBlocking {
+            app.historyStore.add(Solution(id = "calculator-wide-matrix", problem = "Matrix",
+                steps = listOf(SolutionStep("Matrix step", "\$\$$matrix\$\$")), answer = "Matrix result"))
+        }
+        ui.runOnIdle { vm.open(solution) }
+        ui.onNodeWithText("Matrix step", useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("Формула прокручивается по горизонтали", useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Matrix result", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("C").assertIsDisplayed()
     }
 
     @Test fun hiddenAnswerBlocksDisplayInputUntilRestored() {
